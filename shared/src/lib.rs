@@ -298,7 +298,11 @@ pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Pres
     let mut set = tokio::task::JoinSet::new();
     for target in build_matrix() {
         let url = url_for(&target);
-        set.spawn(async move { s3_url_exists(url).await.map(|exists| (target, exists)) });
+        set.spawn(async move {
+            s3_url_exists(url)
+                .await
+                .map(|headers| (target, headers.is_some()))
+        });
     }
 
     let mut presence = BTreeMap::new();
@@ -315,11 +319,11 @@ pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Pres
 }
 
 /// Performs an HTTP HEAD request to check if a URL returns a successful status.
-pub async fn s3_url_exists(url: Url) -> Result<bool, Error> {
+pub async fn s3_url_exists(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
     with_retries(|| s3_url_exists_inner(url.clone())).await
 }
 
-async fn s3_url_exists_inner(url: Url) -> Result<bool, Error> {
+async fn s3_url_exists_inner(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -330,8 +334,8 @@ async fn s3_url_exists_inner(url: Url) -> Result<bool, Error> {
         .await
         .map_err(Error::FailedRequest)?;
     match response.status() {
-        status if status.is_success() => Ok(true),
-        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN => Ok(false),
+        status if status.is_success() => Ok(Some(response.headers().clone())),
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN => Ok(None),
         status => Err(Error::Other(format!(
             "Unexpected status {status} checking {url}"
         ))),
