@@ -597,7 +597,7 @@ pub async fn download_sha7_artifact(
     })?)
 }
 
-fn last_modified(
+pub fn last_modified(
     url: &Url,
     headers: &reqwest::header::HeaderMap,
 ) -> Result<DateTime<Utc>, DownloadArtifactError> {
