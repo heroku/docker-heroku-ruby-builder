@@ -17,7 +17,7 @@ struct Args {
     #[arg(long)]
     new: PathBuf,
 
-    /// By default only additions are allowed. Set this flag to allow deletions or modifications.
+    /// By default only additions and changes are allowed. Set this flag to allow removals.
     #[arg(long, env = "ALLOW_INVENTORY_CHANGE")]
     allow_inventory_change: bool,
 }
@@ -26,7 +26,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let allowed = if args.allow_inventory_change {
         AllowedChanges::Any
     } else {
-        AllowedChanges::AddOnly
+        AllowedChanges::AddOrChange
     };
     let old = fs::read_to_string(&args.old).map_err(|error| NonEmpty::new(error.into()))?;
     let new = fs::read_to_string(&args.new).map_err(|error| NonEmpty::new(error.into()))?;
@@ -72,7 +72,7 @@ mod tests {
         Options:
               --old <OLD>               Path to the inventory file to compare against
               --new <NEW>               Path to the new inventory file
-              --allow-inventory-change  By default only additions are allowed. Set this flag to allow deletions or modifications [env: ALLOW_INVENTORY_CHANGE=]
+              --allow-inventory-change  By default only additions and changes are allowed. Set this flag to allow removals [env: ALLOW_INVENTORY_CHANGE=]
           -h, --help                    Print help
         ");
     }
