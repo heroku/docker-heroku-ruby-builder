@@ -335,17 +335,36 @@ async fn jruby_call(
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let mut inventory = read_inventory(jruby_inventory)?;
-    let held: BTreeSet<(JRubyVersion, BuildTarget)> = version_target(&inventory)
-        .map_err(|errors| errors.map(Box::<dyn Error>::from))?
-        .into_keys()
-        .collect();
+    let held: BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>> =
+        version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet("Fetching releases");
     let releases = github_releases::fetch_releases(gh_token)
         .await
         .unwrap_drain_errs(&mut errors);
     print::bullet(format!("Found {} total releases", releases.len()));
-    let builds_to_sync = jruby_builds_to_sync(releases, held, min_jruby, rebuild_checksums);
+
+    print::bullet("Checking stale builds");
+    let (found, last_modified_errors) =
+        jruby_last_modified(&held.keys().cloned().collect(), gh_token).await;
+    errors.extend(last_modified_errors);
+    let stale: BTreeSet<(JRubyVersion, BuildTarget)> = held
+        .iter()
+        .filter(|(key, held_at)| found.get(*key).is_some_and(|found_at| found_at != *held_at))
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    for (version, target) in &stale {
+        print::sub_bullet(format!("Stale {version} for {}", target.base_image));
+    }
+
+    let mut builds_to_sync = jruby_builds_to_sync(
+        releases,
+        held.into_keys().collect(),
+        min_jruby,
+        rebuild_checksums,
+    );
+    builds_to_sync.extend(stale);
 
     print::bullet(format!("Syncing {} total builds", builds_to_sync.len()));
 
