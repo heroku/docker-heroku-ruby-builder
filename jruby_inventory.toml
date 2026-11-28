@@ -127,7 +127,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:d7ce862fea523fba0203ca84646c29435ffc761ee2fcd622e8f3744a48d88c4a"
 
 [artifacts.metadata]
-timestamp = "2026-07-22T18:35:05Z"
+timestamp = "2026-07-22T18:35:04Z"
 distro_version = "24.04"
 
 [[artifacts]]
@@ -138,7 +138,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:d7ce862fea523fba0203ca84646c29435ffc761ee2fcd622e8f3744a48d88c4a"
 
 [artifacts.metadata]
-timestamp = "2026-07-22T18:35:05Z"
+timestamp = "2026-07-22T18:35:04Z"
 distro_version = "24.04"
 
 [[artifacts]]
@@ -391,7 +391,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:9cda78318d66bfbfab0ff2193a17c00fdac50150881354031459996f37b9781e"
 
 [artifacts.metadata]
-timestamp = "2026-04-08T14:50:57Z"
+timestamp = "2026-04-08T14:50:58Z"
 distro_version = "22.04"
 
 [[artifacts]]
@@ -831,7 +831,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:853d6ddba5eecd6dc1c4ea2136e1eed687b0861cfe0e13103f907ac26cd6a9c8"
 
 [artifacts.metadata]
-timestamp = "2026-06-08T21:07:59Z"
+timestamp = "2026-06-08T21:08:00Z"
 distro_version = "22.04"
 
 [[artifacts]]
@@ -1084,7 +1084,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:9bd7866175e62f3529368fcf6b48e8b8ce9244185a9646efff60d7da3bf3dc17"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:19Z"
+timestamp = "2026-04-22T17:28:20Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1095,7 +1095,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:9bd7866175e62f3529368fcf6b48e8b8ce9244185a9646efff60d7da3bf3dc17"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:19Z"
+timestamp = "2026-04-22T17:28:20Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1139,7 +1139,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:3e5cb65813b4079e31a97b1bb19c79ee0f3b1578f4bc24a9b7e2f23b6af4f51e"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:15Z"
+timestamp = "2026-04-22T17:28:16Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1150,7 +1150,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:3e5cb65813b4079e31a97b1bb19c79ee0f3b1578f4bc24a9b7e2f23b6af4f51e"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:15Z"
+timestamp = "2026-04-22T17:28:16Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1414,7 +1414,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:f95dc024bbf611799f9e7def3f34c8eb172e6324d6d9ea01d1947bb1df473a16"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:33Z"
+timestamp = "2026-04-22T17:28:34Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1425,7 +1425,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:f95dc024bbf611799f9e7def3f34c8eb172e6324d6d9ea01d1947bb1df473a16"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:33Z"
+timestamp = "2026-04-22T17:28:34Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1469,7 +1469,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:145c982e1e3828f9bb665a65943b2a5b05d4abfbe3347a0655ceef761a2ed097"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:10Z"
+timestamp = "2026-04-22T17:28:11Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1480,7 +1480,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:145c982e1e3828f9bb665a65943b2a5b05d4abfbe3347a0655ceef761a2ed097"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:10Z"
+timestamp = "2026-04-22T17:28:11Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1579,7 +1579,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:1af46d50e8a85418da8b4aeae471bb41f456b7f9c9bde84371a27f44b65547ce"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:06Z"
+timestamp = "2026-04-22T17:28:07Z"
 distro_version = "26.04"
 
 [[artifacts]]
@@ -1590,7 +1590,7 @@ url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku
 checksum = "sha256:1af46d50e8a85418da8b4aeae471bb41f456b7f9c9bde84371a27f44b65547ce"
 
 [artifacts.metadata]
-timestamp = "2026-04-22T17:28:06Z"
+timestamp = "2026-04-22T17:28:07Z"
 distro_version = "26.04"
 
 [[artifacts]]
