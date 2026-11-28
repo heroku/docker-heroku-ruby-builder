@@ -107,7 +107,9 @@ jobs:
             | tee -a $GITHUB_STEP_SUMMARY
       - name: Upload JRuby runtime archive to S3
         if: steps.build.outputs.status == 'success'
-        run: aws s3 sync ./output "s3://${S3_BUCKET}" ${{ case(inputs.dry_run, '--dryrun', '') }}
+        run: |
+          aws configure set default.s3.multipart_threshold 5GB
+          aws s3 sync ./output "s3://${S3_BUCKET}" --checksum-algorithm SHA256 ${{ case(inputs.dry_run, '--dryrun', '') }}
 
   create-changelog:
     needs: build-and-upload
