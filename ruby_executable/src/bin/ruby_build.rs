@@ -5,7 +5,7 @@ use indoc::formatdoc;
 use libherokubuildpack::inventory::artifact::Arch;
 use shared::inventory::sha256_from_path;
 use shared::{
-    BaseImage, BuildStatus, RubyDownloadVersion, TarDownloadPath, append_filename_with,
+    BaseImage, BuildStatus, MajorMinor, RubyDownloadVersion, TarDownloadPath, append_filename_with,
     download_tar, output_ruby_tar_path, s3_url, s3_url_exists, source_dir, write_job_metadata,
 };
 use std::{
@@ -48,6 +48,11 @@ struct RubyArgs {
     job_metadata: Option<PathBuf>,
 }
 
+fn is_supported(version: &RubyDownloadVersion, base_image: &BaseImage) -> bool {
+    base_image.name() != "heroku-26"
+        || MajorMinor::from(version) >= MajorMinor { major: 3, minor: 2 }
+}
+
 fn ruby_dockerfile_path() -> PathBuf {
     source_dir()
         .join("dockerfiles")
@@ -68,6 +73,13 @@ async fn ruby_build(args: &RubyArgs) -> Result<BuildStatus, Box<dyn std::error::
 
     let start = Instant::now();
     print::h2("Building Ruby");
+    if !is_supported(version, base_image) {
+        print::bullet(format!(
+            "Ruby {version} is not supported on {base_image}, skipping"
+        ));
+        return Ok(BuildStatus::Skipped);
+    }
+
     let volume_cache_dir = cache_dir;
     let volume_output_dir = artifact_dir;
 
@@ -209,6 +221,20 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn heroku_26_skips_ruby_older_than_3_2() {
+        let heroku_22 = BaseImage::new("heroku-22").unwrap();
+        let heroku_26 = BaseImage::new("heroku-26").unwrap();
+        let ruby_3_1 = RubyDownloadVersion::new("3.1.7").unwrap();
+
+        assert!(is_supported(&ruby_3_1, &heroku_22));
+        assert!(!is_supported(&ruby_3_1, &heroku_26));
+        assert!(is_supported(
+            &RubyDownloadVersion::new("3.2.0.preview3").unwrap(),
+            &heroku_26
+        ));
+    }
 
     #[test]
     fn get_help() {
