@@ -158,6 +158,8 @@ jobs:
             --base-image ${{matrix.base_image}} \
             --arch ${{matrix.arch}} \
             --artifact-dir ./output
+      - name: Verify output paths
+        run: test -f "./output/${{matrix.base_image}}/jruby-${{matrix.version}}.tgz"
 
   ruby_on_conflict_test:
     runs-on: ubuntu-24.04

@@ -177,6 +177,11 @@ async fn jruby_build(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     print::sub_bullet(format!("Write {}", sha_seven_path.display(),));
     fs::copy(tar_file.path(), &sha_seven_path)?;
 
+    let version_path =
+        output_target_dir(volume_output_dir, base_image, None).join(format!("jruby-{version}.tgz"));
+    print::sub_bullet(format!("Write {}", version_path.display()));
+    fs::copy(tar_file.path(), &version_path)?;
+
     // Can be removed once manifest file support is fully rolled out
     // because jruby is architecture independent. However the
     // current lookup code in the buildpack is not.
