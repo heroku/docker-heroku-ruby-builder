@@ -1,5 +1,5 @@
 name: Build and upload Ruby runtime
-run-name: "Build and upload Ruby ${{ inputs.ruby_version }}${{ inputs.dry_run && ' (dry run)' || '' }}"
+run-name: "Build and upload Ruby ${{ inputs.ruby_version }}${{ case(inputs.base_image == 'all', '', format(' for {0}', inputs.base_image)) }}${{ inputs.dry_run && ' (dry run)' || '' }}"
 
 on:
   workflow_dispatch:
@@ -7,6 +7,16 @@ on:
       ruby_version:
           description: "The Ruby version to build, specified as X.Y.Z"
           type: string
+          required: true
+      base_image:
+          description: "The stack to build for"
+          type: choice
+          options:
+            - all
+            - heroku-22
+            - heroku-24
+            - heroku-26
+          default: all
           required: true
       on_conflict:
           description: "Behavior when the artifact already exists in S3 (or locally)"
@@ -71,7 +81,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: ["amd64", "arm64"]
-        base_image: ["heroku-22", "heroku-24", "heroku-26"]
+        base_image: ${{ fromJSON(case(inputs.base_image == 'all', '["heroku-22", "heroku-24", "heroku-26"]', format('["{0}"]', inputs.base_image))) }}
         exclude:
           - base_image: "heroku-22"
             arch: "arm64"
