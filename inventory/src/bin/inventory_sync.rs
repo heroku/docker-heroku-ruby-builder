@@ -271,6 +271,62 @@ fn jruby_builds_to_sync(
     desired
 }
 
+/// Returns the last modified time for a given version/target
+async fn jruby_last_modified(
+    builds: &BTreeSet<(JRubyVersion, BuildTarget)>,
+    gh_token: &GitHubToken,
+) -> (
+    BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>>,
+    Vec<Box<dyn Error>>,
+) {
+    let mut errors: Vec<Box<dyn Error>> = Vec::new();
+    let mut builds_by_version: BTreeMap<JRubyVersion, Vec<BuildTarget>> = BTreeMap::new();
+    for (version, target) in builds.iter().cloned() {
+        builds_by_version.entry(version).or_default().push(target);
+    }
+
+    let mut set = JoinSet::new();
+    for (version, targets) in builds_by_version {
+        let stdlib = match jruby_build_properties(&version, gh_token)
+            .await
+            .and_then(|props| props.ruby_stdlib_version())
+        {
+            Ok(stdlib) => stdlib,
+            Err(error) => {
+                errors.push(error.into());
+                continue;
+            }
+        };
+
+        for target in targets {
+            let url = s3_url(&output_jruby_tar_path(
+                Path::new(""),
+                &version,
+                &stdlib,
+                &target.base_image,
+                None,
+            ));
+            let version = version.clone();
+            set.spawn(async move {
+                let Some(headers) = s3_url_exists(url.clone()).await? else {
+                    return Ok(None);
+                };
+                let time = last_modified(&url, &headers)?;
+                Ok::<_, Box<dyn Error + Send + Sync>>(Some(((version, target), time)))
+            });
+        }
+    }
+
+    let found = set
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|result| result.map_err(|error| errors.push(error)).ok())
+        .flatten()
+        .collect();
+    (found, errors)
+}
+
 async fn jruby_call(
     jruby_inventory: &Path,
     min_jruby: &JRubyVersion,
