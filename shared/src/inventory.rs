@@ -578,8 +578,8 @@ pub async fn download_sha7_artifact(
     let artifact = download_artifact(url, version, target).await?;
     let sha_url = sha_seven_tgz_url(artifact.url(), &artifact.checksum.value);
     match s3_url_exists(sha_url.clone()).await {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(Some(_)) => {}
+        Ok(None) => {
             return Err(DownloadArtifactError::ShaUrlMissing {
                 url: Box::new(sha_url),
             });
