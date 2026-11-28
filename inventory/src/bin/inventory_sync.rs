@@ -148,7 +148,7 @@ async fn ruby_call(
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
                 let url = version.tar_url(&target);
-                let download = if s3_url_exists(url.clone()).await? {
+                let download = if s3_url_exists(url.clone()).await?.is_some() {
                     Download::Added(download_sha7_artifact(&url, &(&version).into(), target).await?)
                 } else {
                     Download::NotBuilt(url)
@@ -275,7 +275,7 @@ async fn jruby_call(
                 let version = version.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;
-                    let download = if s3_url_exists(url.clone()).await? {
+                    let download = if s3_url_exists(url.clone()).await?.is_some() {
                         Download::Added(
                             download_sha7_artifact(&url, &(&version).into(), target).await?,
                         )
