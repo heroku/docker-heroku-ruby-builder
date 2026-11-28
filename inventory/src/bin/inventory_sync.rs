@@ -117,9 +117,12 @@ async fn ruby_call(
     rebuild_checksums: RebuildChecksums,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory = read_inventory(ruby_inventory)?;
-    let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> =
-        version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
+    let mut inventory: RubyInventory = read_inventory(ruby_inventory)?;
+
+    let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> = version_target(&inventory)
+        .map_err(|errors| errors.map(Box::<dyn Error>::from))?
+        .into_keys()
+        .collect();
 
     print::bullet(format!("Fetching releases from {}", *RELEASES_URL));
     let releases = match github::get_raw_with_retry(&RELEASES_URL, gh_token).await {
@@ -223,8 +226,10 @@ async fn jruby_call(
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let mut inventory = read_inventory(jruby_inventory)?;
-    let held: BTreeSet<(JRubyVersion, BuildTarget)> =
-        version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
+    let held: BTreeSet<(JRubyVersion, BuildTarget)> = version_target(&inventory)
+        .map_err(|errors| errors.map(Box::<dyn Error>::from))?
+        .into_keys()
+        .collect();
 
     print::bullet("Fetching releases");
     let releases = github_releases::fetch_releases(gh_token)
