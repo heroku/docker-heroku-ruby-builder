@@ -1,11 +1,15 @@
 use bullet_stream::global::print;
+use chrono::DateTime;
+use chrono::Utc;
 use clap::builder::BoolValueParser;
 use clap::builder::TypedValueParser;
 use clap::{ArgAction, Parser};
 use fs_err as fs;
 use jruby_executable::{github_releases, jruby_build_properties};
 use shared::github::{self, GitHubToken, GitHubTokenArg};
-use shared::inventory::{RubyArtifact, RubyInventory, download_sha7_artifact, version_target};
+use shared::inventory::{
+    RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
+};
 use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
 use shared::{
     BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix, output_jruby_tar_path,
@@ -108,6 +112,36 @@ fn ruby_builds_to_sync(
         RebuildChecksums(false) => desired.retain(|build| !held.contains(build)),
     }
     desired
+}
+
+/// Returns the last modified time for a given version/target
+async fn ruby_last_modified(
+    builds: &BTreeSet<(RubyDownloadVersion, BuildTarget)>,
+) -> (
+    BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>>,
+    Vec<Box<dyn Error>>,
+) {
+    let mut set = JoinSet::new();
+    for (version, target) in builds.iter().cloned() {
+        set.spawn(async move {
+            let url = version.tar_url(&target);
+            let Some(headers) = s3_url_exists(url.clone()).await? else {
+                return Ok(None);
+            };
+            let time = last_modified(&url, &headers)?;
+            Ok::<_, Box<dyn Error + Send + Sync>>(Some(((version, target), time)))
+        });
+    }
+
+    let mut errors: Vec<Box<dyn Error>> = Vec::new();
+    let found = set
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|result| result.map_err(|error| errors.push(error)).ok())
+        .flatten()
+        .collect();
+    (found, errors)
 }
 
 async fn ruby_call(
