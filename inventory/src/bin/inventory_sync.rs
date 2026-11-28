@@ -153,10 +153,8 @@ async fn ruby_call(
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let mut inventory: RubyInventory = read_inventory(ruby_inventory)?;
 
-    let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> = version_target(&inventory)
-        .map_err(|errors| errors.map(Box::<dyn Error>::from))?
-        .into_keys()
-        .collect();
+    let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
+        version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet(format!("Fetching releases from {}", *RELEASES_URL));
     let releases = match github::get_raw_with_retry(&RELEASES_URL, gh_token).await {
@@ -166,8 +164,29 @@ async fn ruby_call(
             Vec::new()
         }
     };
+
     print::bullet(format!("Found {} total releases", releases.len()));
-    let builds_to_sync = ruby_builds_to_sync(releases, held, min_ruby, rebuild_checksums);
+
+    print::bullet("Checking stale builds");
+    let (found, last_modified_errors) = ruby_last_modified(&held.keys().cloned().collect()).await;
+    errors.extend(last_modified_errors);
+    let stale: BTreeSet<(RubyDownloadVersion, BuildTarget)> = held
+        .iter()
+        .filter(|(key, held_at)| found.get(*key).is_some_and(|found_at| found_at != *held_at))
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    for (version, target) in &stale {
+        print::sub_bullet(format!("Stale `{}`", version.tar_url(target)));
+    }
+
+    let mut builds_to_sync = ruby_builds_to_sync(
+        releases,
+        held.into_keys().collect(),
+        min_ruby,
+        rebuild_checksums,
+    );
+    builds_to_sync.extend(stale);
 
     print::bullet(format!("Syncing {} total builds", builds_to_sync.len()));
 
