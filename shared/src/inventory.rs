@@ -360,7 +360,7 @@ pub fn changes(old: &RubyInventory, new: &RubyInventory) -> Option<NonEmpty<Inve
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AllowedChanges {
-    AddOnly,
+    AddOrChange,
     Any,
 }
 
@@ -373,7 +373,7 @@ pub enum InventoryCheckError {
     New(#[source] InventoryError),
 
     #[error(
-        "Expected the inventory change to only add artifacts, but it also removes or replaces some:\n{}\n\nPass `--allow-inventory-change` (the `allow inventory change` PR label) to allow this.",
+        "Expected the inventory change to keep every artifact, but it removes some:\n{}\n\nPass `--allow-inventory-change` (the `allow inventory change` PR label) to allow this.",
         unexpected.iter().map(|change| format!("- {change}")).collect::<Vec<_>>().join("\n")
     )]
     UnexpectedChanges {
@@ -419,10 +419,10 @@ pub enum ChecksumError {
 /// Validate an inventory change before merge
 ///
 /// This is used in automation to preserve the integrity of an inventory file e.g. `ruby_inventory.toml`.
-/// Added entries are checked by downloading and validating their checksums. Existing entries are
+/// Added and changed entries are checked by downloading and validating their checksums. Unchanged entries are
 /// assumed to have valid checksums.
 ///
-/// - [`AllowedChanges::AddOnly`]: Errors on removals or changes. This is an automation guard so that a network outage
+/// - [`AllowedChanges::AddOrChange`]: Errors on removals. This is an automation guard so that a network outage
 ///   doesn't result in an inventory accidentally removing valid artifacts from the inventory.
 /// - [`AllowedChanges::Any`]: Removals are allowed. Changes are validated for correctness.
 ///
@@ -476,10 +476,10 @@ fn review_changes(
     };
 
     let mut errors = Vec::new();
-    if allowed == AllowedChanges::AddOnly {
+    if allowed == AllowedChanges::AddOrChange {
         let unexpected = changes
             .iter()
-            .filter(|change| !matches!(change, InventoryChange::Added(_)))
+            .filter(|change| matches!(change, InventoryChange::Removed(_)))
             .cloned()
             .collect::<Vec<_>>();
         if let Ok(unexpected) = NonEmpty::try_from(unexpected) {
@@ -940,7 +940,7 @@ mod test {
     #[tokio::test]
     async fn check_with_no_changes_downloads_nothing() {
         let contents = inventory(vec![artifact("3.4.0", "heroku-24", Arch::Amd64)]).to_string();
-        let changes = inventory_check(&contents, &contents, AllowedChanges::AddOnly)
+        let changes = inventory_check(&contents, &contents, AllowedChanges::AddOrChange)
             .await
             .unwrap();
         assert!(changes.is_none());
@@ -951,7 +951,7 @@ mod test {
     }
 
     #[test]
-    fn review_reports_removed_and_replaced_artifacts_with_the_changes() {
+    fn review_rejects_removed_but_not_changed_artifacts() {
         let old = inventory(vec![
             artifact("3.4.0", "heroku-24", Arch::Amd64),
             artifact("3.4.0", "heroku-24", Arch::Arm64),
@@ -960,7 +960,7 @@ mod test {
         let mut rebuilt = artifact("3.4.0", "heroku-24", Arch::Amd64);
         rebuilt.url = format!("{S3_BASE_URL}/heroku-24/amd64/ruby-3.4.0-7bebeee.tgz");
         let new = inventory(vec![rebuilt, artifact("3.4.1", "heroku-24", Arch::Amd64)]).to_string();
-        let review = review_changes(&old, &new, AllowedChanges::AddOnly)
+        let review = review_changes(&old, &new, AllowedChanges::AddOrChange)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -978,8 +978,7 @@ mod test {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),
             vec![indoc::indoc! {"
-                Expected the inventory change to only add artifacts, but it also removes or replaces some:
-                - replaced 3.4.0 on heroku-24 (amd64)
+                Expected the inventory change to keep every artifact, but it removes some:
                 - removed 3.4.0 on heroku-24 (arm64)
 
                 Pass `--allow-inventory-change` (the `allow inventory change` PR label) to allow this."}]
@@ -1013,7 +1012,7 @@ mod test {
 
     #[tokio::test]
     async fn check_names_which_inventory_failed_to_parse() {
-        let errors = inventory_check("", "artifacts = []\n", AllowedChanges::AddOnly)
+        let errors = inventory_check("", "artifacts = []\n", AllowedChanges::AddOrChange)
             .await
             .unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -1022,7 +1021,7 @@ mod test {
 
     #[test]
     fn review_reports_both_inventories_when_neither_parses() {
-        let errors = review_changes("", "", AllowedChanges::AddOnly).unwrap_err();
+        let errors = review_changes("", "", AllowedChanges::AddOrChange).unwrap_err();
         assert_eq!(errors.len(), 2);
         assert!(matches!(errors[0], InventoryCheckError::Old(_)));
         assert!(matches!(errors[1], InventoryCheckError::New(_)));
