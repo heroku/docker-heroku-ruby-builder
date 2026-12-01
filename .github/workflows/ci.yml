@@ -159,7 +159,10 @@ jobs:
             --arch ${{matrix.arch}} \
             --artifact-dir ./output
       - name: Verify output paths
-        run: test -f "./output/${{matrix.base_image}}/jruby-${{matrix.version}}.tgz"
+        run: |
+          set -euo pipefail
+          test -f "./output/jruby/jruby-${{matrix.version}}.tgz"
+          ls ./output/jruby/jruby-${{matrix.version}}-???????.tgz
 
   ruby_on_conflict_test:
     runs-on: ubuntu-24.04
