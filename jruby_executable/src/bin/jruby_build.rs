@@ -3,7 +3,7 @@ use clap::Parser;
 use fs_err::{self as fs, PathExt};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
-use libherokubuildpack::inventory::artifact::Arch;
+use shared::ALL_ARCHITECTURES;
 use shared::JRubyVersion;
 use shared::github::GitHubTokenArg;
 use shared::inventory::checksum_from_path;
@@ -70,12 +70,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
         .await?
         .ruby_stdlib_version()?;
 
-    let keys = JRubyKeys::new(
-        version,
-        &ruby_stdlib_version,
-        base_image,
-        &[Arch::Amd64, Arch::Arm64],
-    );
+    let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image, ALL_ARCHITECTURES);
 
     // TODO: Right now if a new architecture is released, this won't build it.
     // Continue uploading to the root, (no arch) but introduce per-arch check so
