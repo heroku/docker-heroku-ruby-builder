@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+pub const ALL_ARCHITECTURES: &[Arch] = &[Arch::Amd64, Arch::Arm64];
 
 static KNOWN_BASE_IMAGES: &[(&str, usize, &[Arch])] = &[
     ("heroku-22", 22, &[Arch::Amd64]),

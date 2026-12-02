@@ -64,7 +64,9 @@ pub mod maybe_err;
 mod non_empty;
 pub mod ruby_lang;
 
-pub use base_image::{BaseImage, BuildTarget, UnknownDistroVersion, build_matrix};
+pub use base_image::{
+    ALL_ARCHITECTURES, BaseImage, BuildTarget, UnknownDistroVersion, build_matrix,
+};
 pub use download_ruby_version::RubyDownloadVersion;
 pub use jruby_version::JRubyVersion;
 pub use major_minor::{MajorMinor, MajorMinorError};
