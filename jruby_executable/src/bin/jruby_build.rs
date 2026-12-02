@@ -6,11 +6,11 @@ use jruby_executable::jruby_build_properties;
 use libherokubuildpack::inventory::artifact::Arch;
 use shared::JRubyVersion;
 use shared::github::GitHubTokenArg;
-use shared::inventory::sha256_from_path;
+use shared::inventory::checksum_from_path;
+use shared::jruby_version::JRubyKeys;
 use shared::{
-    BaseImage, BuildStatus, TarDownloadPath, append_filename_with, download_tar,
-    output_jruby_tar_path, output_target_dir, s3_url, s3_url_exists, tar_dir_to_file, untar_to_dir,
-    write_job_metadata,
+    BaseImage, BuildStatus, TarDownloadPath, download_tar, s3_url_exists, tar_dir_to_file,
+    untar_to_dir, write_job_metadata,
 };
 use std::convert::From;
 use std::error::Error;
@@ -69,12 +69,12 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     let ruby_stdlib_version = jruby_build_properties(version, &github.token)
         .await?
         .ruby_stdlib_version()?;
-    let expected_output = output_jruby_tar_path(
-        volume_output_dir,
+
+    let keys = JRubyKeys::new(
         version,
         &ruby_stdlib_version,
         base_image,
-        None,
+        &[Arch::Amd64, Arch::Arm64],
     );
 
     // TODO: Right now if a new architecture is released, this won't build it.
@@ -88,16 +88,16 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     // scheduled minimum) already has its per-arch objects.
     match on_conflict {
         OnConflict::Skip => {
-            if expected_output.fs_err_try_exists()? {
+            let path = volume_output_dir.join(keys.primary_path());
+            if path.fs_err_try_exists()? {
                 print::bullet(format!(
                     "Output already exists locally: {}, skipping",
-                    expected_output.display()
+                    path.display()
                 ));
                 return Ok(BuildStatus::Skipped);
             }
 
-            let url = s3_url(expected_output.strip_prefix(volume_output_dir)?);
-
+            let url = keys.primary_url();
             print::bullet(format!("Checking if already uploaded: {url}"));
             if s3_url_exists(url.clone()).await?.is_some() {
                 print::bullet(format!("Already exists: {url}, skipping"));
@@ -109,6 +109,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
     let temp_dir = tempfile::tempdir()?;
     let extracted_path = temp_dir.path().join("extracted");
+    let tar = temp_dir.path().join("temp.tgz");
 
     let download_path =
         TarDownloadPath(volume_cache_dir.join(format!("jruby-dist-{version}-bin.tar.gz")));
@@ -161,47 +162,25 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     }
 
     print::bullet("Creating tgz archives");
-    fs::create_dir_all(output_target_dir(volume_output_dir, base_image, None))?;
+    tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
 
-    let tar_file = fs::File::create(&expected_output)?;
-
-    let timer = print::sub_start_timer(format!("Write {}", tar_file.path().display()));
-    tar_dir_to_file(&jruby_dir, &tar_file)?;
-    timer.done();
-
-    let tar_path = tar_file.path();
-    let sha = sha256_from_path(tar_path)?;
-    let sha_seven = sha.chars().take(7).collect::<String>();
-    let sha_seven_path = append_filename_with(tar_path, &format!("-{sha_seven}"), ".tgz")?;
-
-    print::sub_bullet(format!("Write {}", sha_seven_path.display(),));
-    fs::copy(tar_file.path(), &sha_seven_path)?;
-
-    let version_path =
-        output_target_dir(volume_output_dir, base_image, None).join(format!("jruby-{version}.tgz"));
-    print::sub_bullet(format!("Write {}", version_path.display()));
-    fs::copy(tar_file.path(), &version_path)?;
-
-    // Can be removed once manifest file support is fully rolled out
-    // because jruby is architecture independent. However the
-    // current lookup code in the buildpack is not.
-    for cpu_arch in [Arch::Amd64, Arch::Arm64] {
-        fs::create_dir_all(output_target_dir(
-            volume_output_dir,
-            base_image,
-            Some(&cpu_arch),
-        ))?;
-
-        let path = output_jruby_tar_path(
-            volume_output_dir,
-            version,
-            &ruby_stdlib_version,
-            base_image,
-            Some(&cpu_arch),
-        );
-        print::sub_bullet(format!("Write {}", path.display()));
-        fs::copy(tar_file.path(), &path)?;
+    for absolute in keys
+        .relative_paths()
+        .into_iter()
+        .map(|relative| volume_output_dir.join(relative))
+    {
+        print::sub_bullet(format!("Write {}", absolute.display()));
+        fs::create_dir_all(
+            absolute
+                .parent()
+                .expect("S3 keys have a lexical path parent"),
+        )?;
+        fs::copy(&tar, &absolute)?;
     }
+
+    let sha_seven_path = volume_output_dir.join(keys.sha_seven_path(&checksum_from_path(&tar)?));
+    print::sub_bullet(format!("Write {}", sha_seven_path.display(),));
+    fs::copy(&tar, &sha_seven_path)?;
 
     print::all_done(&Some(start));
     Ok(BuildStatus::Success)
