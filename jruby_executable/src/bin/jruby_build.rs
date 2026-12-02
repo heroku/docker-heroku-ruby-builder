@@ -70,6 +70,9 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
         .ruby_stdlib_version()?;
 
     let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image);
+    let temp_dir = tempfile::tempdir()?;
+    let extracted_path = temp_dir.path().join("extracted");
+    let tar = temp_dir.path().join("temp.tgz");
 
     match on_conflict {
         OnConflict::Skip => {
@@ -92,9 +95,6 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
         OnConflict::Overwrite => {}
     }
 
-    let temp_dir = tempfile::tempdir()?;
-    let extracted_path = temp_dir.path().join("extracted");
-    let tar = temp_dir.path().join("temp.tgz");
 
     let jruby_dir = download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
     tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
