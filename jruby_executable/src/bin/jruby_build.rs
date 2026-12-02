@@ -13,7 +13,7 @@ use shared::{
 };
 use std::convert::From;
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -105,57 +105,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     let extracted_path = temp_dir.path().join("extracted");
     let tar = temp_dir.path().join("temp.tgz");
 
-    let download_path =
-        TarDownloadPath(volume_cache_dir.join(format!("jruby-dist-{version}-bin.tar.gz")));
-
-    if download_path.as_ref().fs_err_try_exists()? {
-        print::bullet(format!(
-            "Using cached JRuby archive {}",
-            download_path.as_ref().display()
-        ));
-    } else {
-        let url = format!(
-            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/{version}/jruby-dist-{version}-bin.tar.gz"
-        );
-        print::bullet("Download JRuby");
-        print::sub_bullet(format!("To {}", download_path.as_ref().to_string_lossy()));
-        print::sub_bullet(format!("From {}", style::url(&url)));
-
-        let timer = print::sub_start_timer("Downloading");
-        download_tar(&url, &download_path).await?;
-        timer.done();
-    }
-
-    untar_to_dir(&download_path, &extracted_path)?;
-
-    let jruby_dir = extracted_path.join(format!("jruby-{version}"));
-
-    print::bullet("Removing unnecessary files");
-    for pattern in &["*.bat", "*.dll", "*.exe"] {
-        for path in glob::glob(&jruby_dir.join("bin").join(pattern).to_string_lossy())?
-            .collect::<Result<Vec<_>, _>>()?
-        {
-            print::sub_bullet(format!("Remove {}", path.display()));
-            fs::remove_file(path)?;
-        }
-    }
-
-    let path = jruby_dir.join("lib").join("target");
-    if path.fs_err_try_exists()? {
-        print::sub_bullet(format!("Remove recursive {}", path.display()));
-        fs::remove_dir_all(&path)?;
-    }
-
-    print::bullet("Checking for `ruby` binstub");
-    let ruby_bin = jruby_dir.join("bin").join("ruby");
-    if ruby_bin.fs_err_try_exists()? {
-        print::sub_bullet("File exists")
-    } else {
-        print::sub_bullet("Create ruby symlink to jruby");
-        fs::os::unix::fs::symlink("jruby", ruby_bin)?;
-    }
-
-    print::bullet("Creating tgz archives");
+    let jruby_dir = download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
     tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
 
     for absolute in keys
@@ -178,6 +128,58 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
     print::all_done(&Some(start));
     Ok(BuildStatus::Success)
+}
+
+async fn download_and_package_jruby(
+    version: &JRubyVersion,
+    volume_cache_dir: &Path,
+    extracted_path: PathBuf,
+) -> Result<PathBuf, Box<dyn Error + 'static>> {
+    let download_path =
+        TarDownloadPath(volume_cache_dir.join(format!("jruby-dist-{version}-bin.tar.gz")));
+    if download_path.as_ref().fs_err_try_exists()? {
+        print::bullet(format!(
+            "Using cached JRuby archive {}",
+            download_path.as_ref().display()
+        ));
+    } else {
+        let url = format!(
+            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/{version}/jruby-dist-{version}-bin.tar.gz"
+        );
+        print::bullet("Download JRuby");
+        print::sub_bullet(format!("To {}", download_path.as_ref().to_string_lossy()));
+        print::sub_bullet(format!("From {}", style::url(&url)));
+
+        let timer = print::sub_start_timer("Downloading");
+        download_tar(&url, &download_path).await?;
+        timer.done();
+    }
+    untar_to_dir(&download_path, &extracted_path)?;
+    let jruby_dir = extracted_path.join(format!("jruby-{version}"));
+    print::bullet("Removing unnecessary files");
+    for pattern in &["*.bat", "*.dll", "*.exe"] {
+        for path in glob::glob(&jruby_dir.join("bin").join(pattern).to_string_lossy())?
+            .collect::<Result<Vec<_>, _>>()?
+        {
+            print::sub_bullet(format!("Remove {}", path.display()));
+            fs::remove_file(path)?;
+        }
+    }
+    let path = jruby_dir.join("lib").join("target");
+    if path.fs_err_try_exists()? {
+        print::sub_bullet(format!("Remove recursive {}", path.display()));
+        fs::remove_dir_all(&path)?;
+    }
+    print::bullet("Checking for `ruby` binstub");
+    let ruby_bin = jruby_dir.join("bin").join("ruby");
+    if ruby_bin.fs_err_try_exists()? {
+        print::sub_bullet("File exists")
+    } else {
+        print::sub_bullet("Create ruby symlink to jruby");
+        fs::os::unix::fs::symlink("jruby", ruby_bin)?;
+    }
+    print::bullet("Creating tgz archives");
+    Ok(jruby_dir)
 }
 
 #[tokio::main]
