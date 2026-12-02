@@ -71,15 +71,6 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
     let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image);
 
-    // TODO: Right now if a new architecture is released, this won't build it.
-    // Continue uploading to the root, (no arch) but introduce per-arch check so
-    // if one arch is missing a binary it (and only it) will be produced in the
-    // output.
-    //
-    // WARNING: Because this task is triggered by jruby_release_check.rs, and that
-    // logic checks architectures, but the logic here doesn't (yet). So there's
-    // a possibility for an infinite loop. However every release >= 9.4.7.0 (the
-    // scheduled minimum) already has its per-arch objects.
     match on_conflict {
         OnConflict::Skip => {
             let path = volume_output_dir.join(keys.primary_path());
