@@ -1,5 +1,6 @@
-use bullet_stream::global::print;
+use bullet_stream::global::{self, print};
 use clap::Parser;
+use fs_err::PathExt;
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use libherokubuildpack::inventory::artifact::Arch;
@@ -79,9 +80,14 @@ async fn jruby_check(args: &RubyArgs) -> Result<(), Box<dyn Error>> {
     docker_build.arg(source_dir().to_str().expect("Path to str"));
     print::sub_stream_cmd(docker_build)?;
 
-    let output = {
-        let inner_jruby_path = Path::new(INNER_OUTPUT)
-            .join(JRubyKeys::new(version, &jruby_stdlib_version, base_image).primary_path());
+    let keys = JRubyKeys::new(version, &jruby_stdlib_version, base_image);
+    let mut outputs = Vec::new();
+    for relative in keys.relative_paths() {
+        if !outside_output.join(relative).fs_err_try_exists()? {
+            print::bullet(format!("Not found {}, skipping", relative.display()));
+            continue;
+        }
+        let inner_jruby_path = Path::new(INNER_OUTPUT).join(relative);
 
         let mut cmd = Command::new("docker");
         cmd.arg("run");
@@ -94,25 +100,37 @@ async fn jruby_check(args: &RubyArgs) -> Result<(), Box<dyn Error>> {
                 outside_output = outside_output.display()
             ),
         ]);
-        cmd.arg(image_name);
+        cmd.arg(&image_name);
         cmd.args(["bash", "-c"]);
         cmd.arg(
             [
                 "mkdir /tmp/unzipped",
                 &format!("tar xzf {} -C /tmp/unzipped", inner_jruby_path.display()),
                 "export PATH=\"tmp/unzipped/bin:$PATH\"",
-                "echo -n '- Rubygems version: '",
+                "echo -n 'Rubygems version: '",
                 "gem -v",
-                "echo -n '- Ruby version: '",
+                "echo -n 'Ruby version: '",
                 "ruby -v",
             ]
             .join(" && "),
         );
 
-        print::bullet("Versions");
+        print::bullet(format!("Versions for {}", relative.display()));
+        outputs.push((relative, print::sub_stream_cmd(cmd)?));
+    }
 
-        print::sub_stream_cmd(cmd)?
-    };
+    if outputs.is_empty() {
+        return Err(format!(
+            "No JRuby archive found in {}. Looked for:\n{}",
+            outside_output.display(),
+            keys.relative_paths()
+                .iter()
+                .map(|relative| format!("- {}", relative.display()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+        .into());
+    }
 
     print::all_done(&Some(start));
 
@@ -121,7 +139,14 @@ async fn jruby_check(args: &RubyArgs) -> Result<(), Box<dyn Error>> {
     // Print results to STDOUT for github summary
     println!("## JRuby {version} stdlib {jruby_stdlib_version} linux/{arch} for {base_image}");
     println!();
-    println!("{}", output.stdout_lossy());
+    global::with_locked_writer(std::io::stdout(), || {
+        for (relative, output) in outputs {
+            print::bullet(relative.display().to_string());
+            for line in output.stdout_lossy().lines() {
+                print::sub_bullet(line);
+            }
+        }
+    });
     Ok(())
 }
 
