@@ -2,11 +2,11 @@
 
 use serde::Deserialize;
 use shared::github::{self, GitHubToken};
+use shared::jruby_version::JRubyKeys;
 use shared::maybe_err::ResultVec;
-use shared::{BuildTarget, RubyDownloadVersion, output_jruby_tar_path, parse_url, s3_url};
+use shared::{BuildTarget, RubyDownloadVersion, parse_url};
 use shared::{JRubyVersion, WinnowParseError};
 use std::future::Future;
-use std::path::Path;
 use url::Url;
 
 pub static RELEASES_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
@@ -111,13 +111,15 @@ pub fn s3_url_to_check(
     ruby_stdlib_version: &RubyDownloadVersion,
     target: &BuildTarget,
 ) -> Url {
-    s3_url(&output_jruby_tar_path(
-        Path::new(""),
+    JRubyKeys::new(
         version,
         ruby_stdlib_version,
         &target.base_image,
-        Some(&target.arch),
-    ))
+        &[target.arch],
+    )
+    .urls()
+    .pop()
+    .expect("JRubyKeys::new appends the arch key last")
 }
 
 /// List every non-prerelease JRuby version from the GitHub releases API.
