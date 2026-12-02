@@ -47,7 +47,7 @@ struct Args {
     github: GitHubTokenArg,
 }
 
-async fn jruby_build(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
+async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     let Args {
         version,
         base_image,
@@ -211,7 +211,7 @@ async fn jruby_build(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 async fn main() {
     let args = Args::parse();
     let metadata = args.job_metadata.as_deref();
-    match jruby_build(&args).await {
+    match call(&args).await {
         Ok(status) => {
             if let Err(e) = write_job_metadata(metadata, "status", status.as_str()) {
                 print::error(format!("Failed to write job metadata: {e}"));
