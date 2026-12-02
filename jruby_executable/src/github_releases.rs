@@ -111,15 +111,7 @@ pub fn s3_url_to_check(
     ruby_stdlib_version: &RubyDownloadVersion,
     target: &BuildTarget,
 ) -> Url {
-    JRubyKeys::new(
-        version,
-        ruby_stdlib_version,
-        &target.base_image,
-        &[target.arch],
-    )
-    .urls()
-    .pop()
-    .expect("JRubyKeys::new appends the arch key last")
+    JRubyKeys::new(version, ruby_stdlib_version, &target.base_image).primary_url()
 }
 
 /// List every non-prerelease JRuby version from the GitHub releases API.
@@ -160,20 +152,16 @@ mod tests {
                 .to_string()
             })
             .collect::<Vec<_>>();
-        assert_eq!(urls.len(), 5);
-
-        for expected in [
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/arm64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-        ] {
-            assert!(
-                urls.iter().find(|url| *url == expected).is_some(),
-                "expected `{expected}` in collection but it was not found:\n{urls:?}"
-            );
-        }
+        assert_eq!(
+            urls,
+            [
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
+            ]
+        );
     }
 
     #[tokio::test]
