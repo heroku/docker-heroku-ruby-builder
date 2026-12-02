@@ -6,10 +6,14 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const MIN_RUBY_VERSION: &str = "3.2.1";
 pub const MIN_JRUBY_VERSION: &str = "9.4.7.0";
+pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
+pub static S3_BASE: LazyLock<Url> =
+    LazyLock::new(|| parse_url(S3_BASE_URL).expect("static variable is valid url"));
 
 pub const MAX_RETRY_ATTEMPTS: u8 = 3;
 #[cfg(not(test))]
@@ -65,8 +69,6 @@ pub use download_ruby_version::RubyDownloadVersion;
 pub use jruby_version::JRubyVersion;
 pub use major_minor::{MajorMinor, MajorMinorError};
 pub use non_empty::{NonEmpty, NonEmptyError};
-
-pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
 
 /// Appends the given string after the filename and before the `ends_with`
 ///
