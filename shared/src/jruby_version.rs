@@ -4,9 +4,11 @@
 //! - [`JRubyKeys`] S3 keys for a given JRuby binary
 
 use crate::inventory::sha_seven;
-use crate::{BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, S3_BASE, WinnowParseError};
+use crate::{
+    ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, S3_BASE,
+    WinnowParseError,
+};
 use gem_version::GemVersion;
-use libherokubuildpack::inventory::artifact::Arch;
 use sha2::Sha256;
 use sha2::digest::Output;
 use std::fmt;
@@ -27,12 +29,11 @@ impl JRubyKeys {
         version: &JRubyVersion,
         stdlib: &RubyDownloadVersion,
         base_image: &BaseImage,
-        architectures: &[Arch],
     ) -> Self {
         let stack_dir = Path::new("").join(base_image.to_string());
         let mut output = NonEmpty::new(stack_dir.join(Self::version_stdlib_tgz(version, stdlib)));
         output.push(stack_dir.join(format!("jruby-{version}.tgz")));
-        for cpu_arch in architectures {
+        for cpu_arch in ALL_ARCHITECTURES {
             output.push(
                 stack_dir
                     .join(cpu_arch.to_string())
@@ -204,7 +205,6 @@ mod tests {
             &JRubyVersion::parse("9.4.7.0").unwrap(),
             &RubyDownloadVersion::new("4.0.10").unwrap(),
             &BaseImage::new("heroku-26").unwrap(),
-            &[Arch::Amd64, Arch::Arm64],
         );
 
         assert_eq!(
