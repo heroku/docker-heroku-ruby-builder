@@ -614,7 +614,7 @@ pub fn last_modified(
         .map_err(|_| missing())
 }
 
-fn sha_seven(sha256: &[u8]) -> String {
+pub(crate) fn sha_seven(sha256: &[u8]) -> String {
     hex::encode(sha256)[..7].to_string()
 }
 
