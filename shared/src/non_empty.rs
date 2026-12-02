@@ -81,6 +81,18 @@ impl<'a, T> IntoIterator for &'a NonEmpty<T> {
     }
 }
 
+impl<T: PartialEq<U>, U> PartialEq<[U]> for NonEmpty<T> {
+    fn eq(&self, other: &[U]) -> bool {
+        self.0 == *other
+    }
+}
+
+impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for NonEmpty<T> {
+    fn eq(&self, other: &[U; N]) -> bool {
+        self.0 == *other
+    }
+}
+
 #[derive(Debug)]
 pub struct NonEmptyError;
 impl Display for NonEmptyError {
@@ -110,6 +122,18 @@ mod tests {
         let mut items = NonEmpty::new(1);
         items.push(2);
         assert_eq!(items.map(|n| n * 10), NonEmpty(vec![10, 20]));
+    }
+
+    #[test]
+    fn compares_with_arrays_and_slices() {
+        let mut items = NonEmpty::new(1);
+        items.push(2);
+
+        assert_eq!(items, [1, 2]);
+        assert_eq!(&items, &[1, 2]);
+        assert_eq!(items, *[1, 2].as_slice());
+        assert_ne!(items, [1]);
+        assert_ne!(items, [2, 1]);
     }
 
     #[test]
