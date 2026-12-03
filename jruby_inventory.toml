@@ -219,6 +219,61 @@ timestamp = "2026-04-21T14:12:46Z"
 distro_version = "26.04"
 
 [[artifacts]]
+version = "10.0.8.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.4.12-jruby-10.0.8.1-c649928.tgz"
+checksum = "sha256:c649928d829f3fb2790770d9ecd4972bf5e98909adc8f406b768197731a15f02"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:34:15Z"
+distro_version = "22.04"
+
+[[artifacts]]
+version = "10.0.8.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.4.12-jruby-10.0.8.1-3746abc.tgz"
+checksum = "sha256:3746abcfc7d36d850519d59382fb206516b4c89e4dd52c10aa298a64f879d09d"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:35:01Z"
+distro_version = "24.04"
+
+[[artifacts]]
+version = "10.0.8.1"
+os = "linux"
+arch = "arm64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.4.12-jruby-10.0.8.1-3746abc.tgz"
+checksum = "sha256:3746abcfc7d36d850519d59382fb206516b4c89e4dd52c10aa298a64f879d09d"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:35:01Z"
+distro_version = "24.04"
+
+[[artifacts]]
+version = "10.0.8.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.4.12-jruby-10.0.8.1-8300cbf.tgz"
+checksum = "sha256:8300cbf550112d40318797980c1b54c17cb71bb75bdf4c09a40354bf20bb210e"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:34:12Z"
+distro_version = "26.04"
+
+[[artifacts]]
+version = "10.0.8.1"
+os = "linux"
+arch = "arm64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.4.12-jruby-10.0.8.1-8300cbf.tgz"
+checksum = "sha256:8300cbf550112d40318797980c1b54c17cb71bb75bdf4c09a40354bf20bb210e"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:34:12Z"
+distro_version = "26.04"
+
+[[artifacts]]
 version = "10.0.8.0"
 os = "linux"
 arch = "amd64"
@@ -766,6 +821,61 @@ checksum = "sha256:9bb0ed65b4f95a647865826967d73bec1b60826e88773c8233ff4d89036d2
 
 [artifacts.metadata]
 timestamp = "2026-04-22T17:28:36Z"
+distro_version = "26.04"
+
+[[artifacts]]
+version = "9.4.16.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.1.7-jruby-9.4.16.1-0103210.tgz"
+checksum = "sha256:01032106979f4fa4e62f3f82e265eaa4564a148b3464402a6a43fddea919278d"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:35:21Z"
+distro_version = "22.04"
+
+[[artifacts]]
+version = "9.4.16.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.7-jruby-9.4.16.1-961b2c8.tgz"
+checksum = "sha256:961b2c839ff0f2dd886600955a287fe8ff4bdfa40768ec70d687f0beacc6332b"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:39:18Z"
+distro_version = "24.04"
+
+[[artifacts]]
+version = "9.4.16.1"
+os = "linux"
+arch = "arm64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.7-jruby-9.4.16.1-961b2c8.tgz"
+checksum = "sha256:961b2c839ff0f2dd886600955a287fe8ff4bdfa40768ec70d687f0beacc6332b"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:39:18Z"
+distro_version = "24.04"
+
+[[artifacts]]
+version = "9.4.16.1"
+os = "linux"
+arch = "amd64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.7-jruby-9.4.16.1-a8fb27c.tgz"
+checksum = "sha256:a8fb27c3f6dc4c632431669d48fbabaa84940c6e635396d9b77ba0560aaf54f3"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:34:22Z"
+distro_version = "26.04"
+
+[[artifacts]]
+version = "9.4.16.1"
+os = "linux"
+arch = "arm64"
+url = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.7-jruby-9.4.16.1-a8fb27c.tgz"
+checksum = "sha256:a8fb27c3f6dc4c632431669d48fbabaa84940c6e635396d9b77ba0560aaf54f3"
+
+[artifacts.metadata]
+timestamp = "2026-12-03T17:34:22Z"
 distro_version = "26.04"
 
 [[artifacts]]
