@@ -2,6 +2,7 @@ use fs_err::{self as fs, File, PathExt};
 use fun_run::CommandWithName;
 use libherokubuildpack::inventory::artifact::Arch;
 use reqwest::Url;
+use reqwest::header::HeaderMap;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -323,11 +324,11 @@ pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Pres
 }
 
 /// Performs an HTTP HEAD request to check if a URL returns a successful status.
-pub async fn s3_url_exists(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
+pub async fn s3_url_exists(url: Url) -> Result<Option<HeaderMap>, Error> {
     with_retries(|| s3_url_exists_inner(url.clone())).await
 }
 
-async fn s3_url_exists_inner(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
+async fn s3_url_exists_inner(url: Url) -> Result<Option<HeaderMap>, Error> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -346,17 +347,11 @@ async fn s3_url_exists_inner(url: Url) -> Result<Option<reqwest::header::HeaderM
     }
 }
 
-pub async fn download_tar(
-    url: &str,
-    path: &TarDownloadPath,
-) -> Result<reqwest::header::HeaderMap, Error> {
+pub async fn download_tar(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     with_retries(|| download_tar_inner(url, path)).await
 }
 
-async fn download_tar_inner(
-    url: &str,
-    path: &TarDownloadPath,
-) -> Result<reqwest::header::HeaderMap, Error> {
+async fn download_tar_inner(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     use tokio::io::AsyncWriteExt;
 
     let client = reqwest::Client::builder()
