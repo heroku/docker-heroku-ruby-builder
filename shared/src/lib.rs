@@ -333,6 +333,30 @@ pub async fn s3_url_exists(url: Url) -> Result<Option<HeaderMap>, Error> {
         .map_err(Error::S3Head)
 }
 
+pub async fn s3_head_urls(
+    urls: impl IntoIterator<Item = Url>,
+) -> (Vec<(Url, Option<HeaderMap>)>, Vec<S3HeadError>) {
+    let mut set = tokio::task::JoinSet::new();
+    for url in urls {
+        set.spawn(async move {
+            with_retries(|| s3_url_exists_inner(url.clone()))
+                .await
+                .map(|headers| (url, headers))
+        });
+    }
+
+    let mut heads = Vec::new();
+    let mut errors = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(head)) => heads.push(head),
+            Ok(Err(error)) => errors.push(error),
+            Err(join_error) => errors.push(S3HeadError::JoinError(join_error)),
+        }
+    }
+    (heads, errors)
+}
+
 /// A failed HEAD request to S3.
 #[derive(Debug, thiserror::Error)]
 pub enum S3HeadError {
