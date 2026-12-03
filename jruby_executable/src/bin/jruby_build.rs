@@ -112,23 +112,28 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
         tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
     }
 
-    for absolute in keys
-        .relative_paths()
-        .into_iter()
-        .map(|relative| volume_output_dir.join(relative))
-    {
-        print::sub_bullet(format!("Write {}", absolute.display()));
-        fs::create_dir_all(
-            absolute
-                .parent()
-                .expect("S3 keys have a lexical path parent"),
-        )?;
-        fs::copy(&tar, &absolute)?;
-    }
+    let desired_paths = match on_conflict {
+        OnConflict::Skip => missing,
+        OnConflict::Overwrite => keys
+            .relative_paths()
+            .into_iter()
+            .map(|relative| volume_output_dir.join(relative))
+            .collect::<Vec<_>>(),
+    };
 
-    let sha_seven_path = volume_output_dir.join(keys.sha_seven_path(&checksum_from_path(&tar)?));
-    print::sub_bullet(format!("Write {}", sha_seven_path.display(),));
-    fs::copy(&tar, &sha_seven_path)?;
+    let primary = volume_output_dir.join(keys.primary_path());
+    for path in desired_paths {
+        print::sub_bullet(format!("Write {}", path.display()));
+        fs::create_dir_all(path.parent().expect("S3 keys have a lexical path parent"))?;
+        fs::copy(&tar, &path)?;
+
+        if path == primary {
+            let sha_seven_path =
+                volume_output_dir.join(keys.sha_seven_path(&checksum_from_path(&tar)?));
+            print::sub_bullet(format!("Write {}", sha_seven_path.display()));
+            fs::copy(&tar, &sha_seven_path)?;
+        }
+    }
 
     print::all_done(&Some(start));
     Ok(BuildStatus::Success)
