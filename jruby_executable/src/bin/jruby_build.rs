@@ -77,6 +77,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     match on_conflict {
         OnConflict::Skip => {
             let mut all_exist = true;
+            let mut download = None;
             for (path, url) in keys
                 .relative_paths()
                 .iter()
@@ -87,6 +88,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                     print::sub_bullet(format!("Output already exists locally: {}", path.display()));
                 } else if s3_url_exists(url.clone()).await?.is_some() {
                     print::sub_bullet(format!("Already exists on S3: {url}"));
+                    download.get_or_insert(url);
                 } else {
                     print::sub_bullet(format!("Missing: {url}"));
                     all_exist = false;
@@ -97,13 +99,19 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
             if all_exist {
                 print::bullet("All keys exist, skipping");
                 return Ok(BuildStatus::Skipped);
+            } else if let Some(url) = download {
+                print::sub_bullet(format!("Download existing archive {url}"));
+                download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
             }
         }
         OnConflict::Overwrite => {}
     }
 
-    let jruby_dir = download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
-    tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
+    if !tar.fs_err_try_exists()? {
+        let jruby_dir =
+            download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
+        tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
+    }
 
     for absolute in keys
         .relative_paths()
