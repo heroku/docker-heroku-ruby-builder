@@ -76,25 +76,31 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
     match on_conflict {
         OnConflict::Skip => {
-            let path = volume_output_dir.join(keys.primary_path());
-            if path.fs_err_try_exists()? {
-                print::bullet(format!(
-                    "Output already exists locally: {}, skipping",
-                    path.display()
-                ));
-                return Ok(BuildStatus::Skipped);
+            let mut all_exist = true;
+            for (path, url) in keys
+                .relative_paths()
+                .iter()
+                .map(|relative| volume_output_dir.join(relative))
+                .zip(keys.urls())
+            {
+                if path.fs_err_try_exists()? {
+                    print::sub_bullet(format!("Output already exists locally: {}", path.display()));
+                } else if s3_url_exists(url.clone()).await?.is_some() {
+                    print::sub_bullet(format!("Already exists on S3: {url}"));
+                } else {
+                    print::sub_bullet(format!("Missing: {url}"));
+                    all_exist = false;
+                    break;
+                }
             }
 
-            let url = keys.primary_url();
-            print::bullet(format!("Checking if already uploaded: {url}"));
-            if s3_url_exists(url.clone()).await?.is_some() {
-                print::bullet(format!("Already exists: {url}, skipping"));
+            if all_exist {
+                print::bullet("All keys exist, skipping");
                 return Ok(BuildStatus::Skipped);
             }
         }
         OnConflict::Overwrite => {}
     }
-
 
     let jruby_dir = download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
     tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
