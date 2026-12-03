@@ -4,7 +4,10 @@
 * @heroku/languages
 
 # However, request review from the language owner instead for files that are
-# updated by Dependabot, to reduce team review request noise.
+# updated by automation (such as Dependabot or inventory sync), to reduce team
+# review request noise.
 Cargo.toml @schneems
 Cargo.lock @schneems
 /.github/workflows/ @schneems
+ruby_inventory.toml @schneems
+jruby_inventory.toml @schneems
