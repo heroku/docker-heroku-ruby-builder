@@ -73,10 +73,10 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     let temp_dir = tempfile::tempdir()?;
     let extracted_path = temp_dir.path().join("extracted");
     let tar = temp_dir.path().join("temp.tgz");
-    let mut missing = Vec::new();
 
-    match on_conflict {
+    let desired_paths = match on_conflict {
         OnConflict::Skip => {
+            let mut missing = Vec::new();
             let mut download = None;
             print::bullet(format!("Checking for prior builds ({on_conflict:?})"));
             for (path, url) in keys
@@ -99,30 +99,28 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
             if missing.is_empty() {
                 print::bullet("All keys exist, skipping");
                 return Ok(BuildStatus::Skipped);
-            } else if let Some(url) = download {
-                print::sub_bullet(format!("Download existing archive {url}"));
-                download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
+            } else {
+                if let Some(url) = download {
+                    print::sub_bullet(format!("Download existing archive {url}"));
+                    download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
+                }
+                missing
             }
         }
         OnConflict::Overwrite => {
             print::bullet(format!("Skipping existence check ({on_conflict:?})"));
+            keys.relative_paths()
+                .iter()
+                .map(|relative| volume_output_dir.join(relative))
+                .collect::<Vec<_>>()
         }
-    }
+    };
 
     if !tar.fs_err_try_exists()? {
         let jruby_dir =
             download_and_package_jruby(version, volume_cache_dir, extracted_path).await?;
         tar_dir_to_file(&jruby_dir, &fs::File::create(&tar)?)?;
     }
-
-    let desired_paths = match on_conflict {
-        OnConflict::Skip => missing,
-        OnConflict::Overwrite => keys
-            .relative_paths()
-            .into_iter()
-            .map(|relative| volume_output_dir.join(relative))
-            .collect::<Vec<_>>(),
-    };
 
     print::bullet("Creating archives");
     let primary = volume_output_dir.join(keys.primary_path());
