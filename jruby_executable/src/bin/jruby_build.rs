@@ -73,10 +73,10 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     let temp_dir = tempfile::tempdir()?;
     let extracted_path = temp_dir.path().join("extracted");
     let tar = temp_dir.path().join("temp.tgz");
+    let mut missing = Vec::new();
 
     match on_conflict {
         OnConflict::Skip => {
-            let mut all_exist = true;
             let mut download = None;
             for (path, url) in keys
                 .relative_paths()
@@ -91,12 +91,11 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                     download.get_or_insert(url);
                 } else {
                     print::sub_bullet(format!("Missing: {url}"));
-                    all_exist = false;
-                    break;
+                    missing.push(path);
                 }
             }
 
-            if all_exist {
+            if missing.is_empty() {
                 print::bullet("All keys exist, skipping");
                 return Ok(BuildStatus::Skipped);
             } else if let Some(url) = download {
