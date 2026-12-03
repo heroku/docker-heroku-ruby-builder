@@ -124,6 +124,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
             .collect::<Vec<_>>(),
     };
 
+    print::bullet("Creating archives");
     let primary = volume_output_dir.join(keys.primary_path());
     for path in desired_paths {
         print::sub_bullet(format!("Write {}", path.display()));
@@ -190,7 +191,6 @@ async fn download_and_package_jruby(
         print::sub_bullet("Create ruby symlink to jruby");
         fs::os::unix::fs::symlink("jruby", ruby_bin)?;
     }
-    print::bullet("Creating tgz archives");
     Ok(jruby_dir)
 }
 
