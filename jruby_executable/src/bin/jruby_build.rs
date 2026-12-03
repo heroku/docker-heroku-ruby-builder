@@ -78,6 +78,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     match on_conflict {
         OnConflict::Skip => {
             let mut download = None;
+            print::bullet(format!("Checking for prior builds ({on_conflict:?})"));
             for (path, url) in keys
                 .relative_paths()
                 .iter()
@@ -103,7 +104,9 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                 download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
             }
         }
-        OnConflict::Overwrite => {}
+        OnConflict::Overwrite => {
+            print::bullet(format!("Skipping existence check ({on_conflict:?})"));
+        }
     }
 
     if !tar.fs_err_try_exists()? {
