@@ -21,19 +21,19 @@ use std::ops::Deref;
 use std::path::Path;
 use std::str::FromStr;
 
+pub type LastModifiedMap<T> = BTreeMap<(T, BuildTarget), DateTime<Utc>>;
+
 /// Inventory currently stores [`GemVersion`] but we want real types like [`RubyDownloadVersion`](crate::RubyDownloadVersion)
-pub fn version_target<T, E>(
-    inventory: &RubyInventory,
-) -> Result<BTreeSet<(T, BuildTarget)>, NonEmpty<E>>
+pub fn version_target<T, E>(inventory: &RubyInventory) -> Result<LastModifiedMap<T>, NonEmpty<E>>
 where
     T: for<'a> TryFrom<&'a GemVersion, Error = E> + Ord,
 {
-    let mut held: BTreeSet<(T, BuildTarget)> = BTreeSet::new();
+    let mut held: LastModifiedMap<T> = BTreeMap::new();
     let mut errors = Vec::<T::Error>::new();
-    for (version, target) in inventory.version_targets() {
-        match T::try_from(&version) {
+    for (VersionTarget { version, target }, artifact) in &inventory.0 {
+        match T::try_from(version) {
             Ok(v) => {
-                held.insert((v, target));
+                held.insert((v, target.clone()), artifact.artifact.metadata.timestamp);
             }
             Err(e) => {
                 errors.push(e);
@@ -578,8 +578,8 @@ pub async fn download_sha7_artifact(
     let artifact = download_artifact(url, version, target).await?;
     let sha_url = sha_seven_tgz_url(artifact.url(), &artifact.checksum.value);
     match s3_url_exists(sha_url.clone()).await {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(Some(_)) => {}
+        Ok(None) => {
             return Err(DownloadArtifactError::ShaUrlMissing {
                 url: Box::new(sha_url),
             });
@@ -597,7 +597,7 @@ pub async fn download_sha7_artifact(
     })?)
 }
 
-fn last_modified(
+pub fn last_modified(
     url: &Url,
     headers: &reqwest::header::HeaderMap,
 ) -> Result<DateTime<Utc>, DownloadArtifactError> {

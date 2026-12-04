@@ -933,6 +933,7 @@ name = "inventory"
 version = "0.0.0"
 dependencies = [
  "bullet_stream",
+ "chrono",
  "clap",
  "fs-err",
  "insta",
