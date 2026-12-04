@@ -32,7 +32,8 @@ impl JRubyKeys {
     ) -> Self {
         let stack_dir = Path::new("").join(base_image.to_string());
         let mut output = NonEmpty::new(stack_dir.join(Self::version_stdlib_tgz(version, stdlib)));
-        output.push(stack_dir.join(format!("jruby-{version}.tgz")));
+        // TODO move to `jruby/jruby-{version}` to avoid writing to a stack directory. No code was using `{stack}/jruby-{version}.tgz`
+        // output.push(stack_dir.join(format!("jruby-{version}.tgz")));
         for cpu_arch in ALL_ARCHITECTURES {
             output.push(
                 stack_dir
@@ -211,7 +212,6 @@ mod tests {
             keys.relative_paths(),
             &[
                 "heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
-                "heroku-26/jruby-9.4.7.0.tgz",
                 "heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
             ]
@@ -235,7 +235,6 @@ mod tests {
             keys.urls(),
             &[
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
             ]
