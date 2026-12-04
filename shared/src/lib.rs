@@ -1,8 +1,8 @@
 use fs_err::{self as fs, File, PathExt};
 use fun_run::CommandWithName;
 use libherokubuildpack::inventory::artifact::Arch;
-use reqwest::Url;
 use reqwest::header::HeaderMap;
+use reqwest::{StatusCode, Url};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -175,6 +175,9 @@ pub enum Error {
     #[error("S3 check task failed: {0}")]
     S3CheckTask(#[source] tokio::task::JoinError),
 
+    #[error(transparent)]
+    S3Head(S3HeadError),
+
     #[error("Error {0}")]
     Other(String),
 }
@@ -325,25 +328,38 @@ pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Pres
 
 /// Performs an HTTP HEAD request to check if a URL returns a successful status.
 pub async fn s3_url_exists(url: Url) -> Result<Option<HeaderMap>, Error> {
-    with_retries(|| s3_url_exists_inner(url.clone())).await
+    with_retries(|| s3_url_exists_inner(url.clone()))
+        .await
+        .map_err(Error::S3Head)
 }
 
-async fn s3_url_exists_inner(url: Url) -> Result<Option<HeaderMap>, Error> {
+/// A failed HEAD request to S3.
+#[derive(Debug, thiserror::Error)]
+pub enum S3HeadError {
+    #[error("Failed to request S3: {0}")]
+    Request(#[source] reqwest::Error),
+
+    #[error("Unexpected status {status} checking {url}")]
+    UnexpectedStatus { status: StatusCode, url: Url },
+
+    #[error("S3 async task failed: {0}")]
+    JoinError(#[source] tokio::task::JoinError),
+}
+
+async fn s3_url_exists_inner(url: Url) -> Result<Option<HeaderMap>, S3HeadError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(Error::FailedRequest)?;
+        .map_err(S3HeadError::Request)?;
     let response = client
         .head(url.clone())
         .send()
         .await
-        .map_err(Error::FailedRequest)?;
+        .map_err(S3HeadError::Request)?;
     match response.status() {
         status if status.is_success() => Ok(Some(response.headers().clone())),
-        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN => Ok(None),
-        status => Err(Error::Other(format!(
-            "Unexpected status {status} checking {url}"
-        ))),
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
+        status => Err(S3HeadError::UnexpectedStatus { status, url }),
     }
 }
 
