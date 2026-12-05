@@ -1,15 +1,20 @@
 use fs_err::{self as fs, File, PathExt};
 use fun_run::CommandWithName;
 use libherokubuildpack::inventory::artifact::Arch;
-use reqwest::Url;
+use reqwest::header::HeaderMap;
+use reqwest::{StatusCode, Url};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const MIN_RUBY_VERSION: &str = "3.2.1";
 pub const MIN_JRUBY_VERSION: &str = "9.4.7.0";
+pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
+pub static S3_BASE: LazyLock<Url> =
+    LazyLock::new(|| parse_url(S3_BASE_URL).expect("static variable is valid url"));
 
 pub const MAX_RETRY_ATTEMPTS: u8 = 3;
 #[cfg(not(test))]
@@ -60,13 +65,13 @@ pub mod maybe_err;
 mod non_empty;
 pub mod ruby_lang;
 
-pub use base_image::{BaseImage, BuildTarget, UnknownDistroVersion, build_matrix};
+pub use base_image::{
+    ALL_ARCHITECTURES, BaseImage, BuildTarget, UnknownDistroVersion, build_matrix,
+};
 pub use download_ruby_version::RubyDownloadVersion;
 pub use jruby_version::JRubyVersion;
 pub use major_minor::{MajorMinor, MajorMinorError};
 pub use non_empty::{NonEmpty, NonEmptyError};
-
-pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
 
 /// Appends the given string after the filename and before the `ends_with`
 ///
@@ -169,6 +174,9 @@ pub enum Error {
 
     #[error("S3 check task failed: {0}")]
     S3CheckTask(#[source] tokio::task::JoinError),
+
+    #[error(transparent)]
+    S3Head(S3HeadError),
 
     #[error("Error {0}")]
     Other(String),
@@ -319,40 +327,71 @@ pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Pres
 }
 
 /// Performs an HTTP HEAD request to check if a URL returns a successful status.
-pub async fn s3_url_exists(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
-    with_retries(|| s3_url_exists_inner(url.clone())).await
+pub async fn s3_url_exists(url: Url) -> Result<Option<HeaderMap>, Error> {
+    with_retries(|| s3_url_exists_inner(url.clone()))
+        .await
+        .map_err(Error::S3Head)
 }
 
-async fn s3_url_exists_inner(url: Url) -> Result<Option<reqwest::header::HeaderMap>, Error> {
+pub async fn s3_head_urls(
+    urls: impl IntoIterator<Item = Url>,
+) -> (Vec<(Url, Option<HeaderMap>)>, Vec<S3HeadError>) {
+    let mut set = tokio::task::JoinSet::new();
+    for url in urls {
+        set.spawn(async move {
+            with_retries(|| s3_url_exists_inner(url.clone()))
+                .await
+                .map(|headers| (url, headers))
+        });
+    }
+
+    let mut heads = Vec::new();
+    let mut errors = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(head)) => heads.push(head),
+            Ok(Err(error)) => errors.push(error),
+            Err(join_error) => errors.push(S3HeadError::JoinError(join_error)),
+        }
+    }
+    (heads, errors)
+}
+
+/// A failed HEAD request to S3.
+#[derive(Debug, thiserror::Error)]
+pub enum S3HeadError {
+    #[error("Failed to request S3: {0}")]
+    Request(#[source] reqwest::Error),
+
+    #[error("Unexpected status {status} checking {url}")]
+    UnexpectedStatus { status: StatusCode, url: Url },
+
+    #[error("S3 async task failed: {0}")]
+    JoinError(#[source] tokio::task::JoinError),
+}
+
+async fn s3_url_exists_inner(url: Url) -> Result<Option<HeaderMap>, S3HeadError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(Error::FailedRequest)?;
+        .map_err(S3HeadError::Request)?;
     let response = client
         .head(url.clone())
         .send()
         .await
-        .map_err(Error::FailedRequest)?;
+        .map_err(S3HeadError::Request)?;
     match response.status() {
         status if status.is_success() => Ok(Some(response.headers().clone())),
-        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN => Ok(None),
-        status => Err(Error::Other(format!(
-            "Unexpected status {status} checking {url}"
-        ))),
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
+        status => Err(S3HeadError::UnexpectedStatus { status, url }),
     }
 }
 
-pub async fn download_tar(
-    url: &str,
-    path: &TarDownloadPath,
-) -> Result<reqwest::header::HeaderMap, Error> {
+pub async fn download_tar(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     with_retries(|| download_tar_inner(url, path)).await
 }
 
-async fn download_tar_inner(
-    url: &str,
-    path: &TarDownloadPath,
-) -> Result<reqwest::header::HeaderMap, Error> {
+async fn download_tar_inner(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     use tokio::io::AsyncWriteExt;
 
     let client = reqwest::Client::builder()
@@ -406,17 +445,6 @@ pub fn output_ruby_tar_path(
 ) -> PathBuf {
     output_target_dir(output, base_image, cpu_architecture)
         .join(format!("ruby-{}.tgz", version.bundler_format()))
-}
-
-pub fn output_jruby_tar_path(
-    output: &Path,
-    version: &JRubyVersion,
-    ruby_stdlib_version: &RubyDownloadVersion,
-    base_image: &BaseImage,
-    cpu_architecture: Option<&Arch>,
-) -> PathBuf {
-    output_target_dir(output, base_image, cpu_architecture)
-        .join(format!("ruby-{ruby_stdlib_version}-jruby-{version}.tgz"))
 }
 
 pub fn tar_dir_to_file(compiled_dir: &Path, tar_file: &File) -> Result<(), Error> {
@@ -591,28 +619,6 @@ mod test {
 
         // assert!(tar_path.is_absolute());
         assert_eq!(PathBuf::from("/tmp/heroku-22/ruby-2.7.3.tgz"), tar_path);
-    }
-
-    #[test]
-    fn test_output_jruby_tar_path() {
-        let version = JRubyVersion::parse("9.4.16.0").unwrap();
-        let stdlib = RubyDownloadVersion::new("3.1.7").unwrap();
-        let base_image = BaseImage::new("heroku-24").unwrap();
-
-        assert_eq!(
-            output_jruby_tar_path(Path::new("/tmp"), &version, &stdlib, &base_image, None),
-            PathBuf::from("/tmp/heroku-24/ruby-3.1.7-jruby-9.4.16.0.tgz")
-        );
-        assert_eq!(
-            output_jruby_tar_path(
-                Path::new("/tmp"),
-                &version,
-                &stdlib,
-                &base_image,
-                Some(&Arch::Arm64)
-            ),
-            PathBuf::from("/tmp/heroku-24/arm64/ruby-3.1.7-jruby-9.4.16.0.tgz")
-        );
     }
 
     #[test]

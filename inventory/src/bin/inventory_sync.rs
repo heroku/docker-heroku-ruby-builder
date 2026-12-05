@@ -10,10 +10,10 @@ use shared::github::{self, GitHubToken, GitHubTokenArg};
 use shared::inventory::{
     RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
 };
+use shared::jruby_version::JRubyKeys;
 use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
 use shared::{
-    BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix, output_jruby_tar_path,
-    s3_url, s3_url_exists,
+    BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix, s3_url_exists,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -299,13 +299,7 @@ async fn jruby_last_modified(
         };
 
         for target in targets {
-            let url = s3_url(&output_jruby_tar_path(
-                Path::new(""),
-                &version,
-                &stdlib,
-                &target.base_image,
-                None,
-            ));
+            let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
             let version = version.clone();
             set.spawn(async move {
                 let Some(headers) = s3_url_exists(url.clone()).await? else {
@@ -393,13 +387,7 @@ async fn jruby_call(
 
             for target in targets {
                 let permits = Arc::clone(&permits);
-                let url = s3_url(&output_jruby_tar_path(
-                    Path::new(""),
-                    &version,
-                    &stdlib,
-                    &target.base_image,
-                    None,
-                ));
+                let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
                 let version = version.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;
