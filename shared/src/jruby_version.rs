@@ -4,9 +4,9 @@
 //! - [`JRubyKeys`] S3 keys for a given JRuby binary
 
 use crate::inventory::sha_seven;
+use crate::s3::S3_BASE;
 use crate::{
-    ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, S3_BASE,
-    WinnowParseError,
+    ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, WinnowParseError,
 };
 use gem_version::GemVersion;
 use sha2::Sha256;

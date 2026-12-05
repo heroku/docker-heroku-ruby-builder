@@ -1,7 +1,8 @@
 use crate::base_image::{DistroVersion, UnknownDistroVersion};
+use crate::s3::{S3_BASE_URL, s3_url_exists};
 use crate::{
-    BaseImage, BuildTarget, Error, NonEmpty, S3_BASE_URL, TarDownloadPath, UrlParseError,
-    download_tar, parse_url, s3_url_exists,
+    BaseImage, BuildTarget, Error, NonEmpty, TarDownloadPath, UrlParseError, download_tar,
+    parse_url,
 };
 use chrono::{DateTime, Utc};
 use fs_err::{self as fs};

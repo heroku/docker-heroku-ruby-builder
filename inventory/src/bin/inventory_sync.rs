@@ -12,9 +12,8 @@ use shared::inventory::{
 };
 use shared::jruby_version::JRubyKeys;
 use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
-use shared::{
-    BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix, s3_url_exists,
-};
+use shared::s3::s3_url_exists;
+use shared::{BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::num::NonZeroUsize;
