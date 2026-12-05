@@ -155,11 +155,11 @@ mod tests {
         assert_eq!(
             urls,
             [
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
             ]
         );
     }
