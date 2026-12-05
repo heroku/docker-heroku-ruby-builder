@@ -1,10 +1,11 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
+use shared::RubyDownloadVersion;
 use shared::github::{self, GitHubTokenArg};
 use shared::maybe_err::ResultVec;
 use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
-use shared::{RubyDownloadVersion, s3_presence};
+use shared::s3::s3_presence;
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
 #[derive(Parser, Debug)]

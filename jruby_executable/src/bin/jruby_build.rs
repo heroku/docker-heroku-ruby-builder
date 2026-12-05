@@ -7,9 +7,10 @@ use shared::JRubyVersion;
 use shared::github::GitHubTokenArg;
 use shared::inventory::checksum_from_path;
 use shared::jruby_version::JRubyKeys;
+use shared::s3::s3_url_exists;
 use shared::{
-    BaseImage, BuildStatus, TarDownloadPath, download_tar, s3_url_exists, tar_dir_to_file,
-    untar_to_dir, write_job_metadata,
+    BaseImage, BuildStatus, TarDownloadPath, download_tar, tar_dir_to_file, untar_to_dir,
+    write_job_metadata,
 };
 use std::convert::From;
 use std::error::Error;
