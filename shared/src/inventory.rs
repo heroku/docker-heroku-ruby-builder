@@ -1,5 +1,5 @@
 use crate::base_image::{DistroVersion, UnknownDistroVersion};
-use crate::s3::{S3_BASE_URL, s3_url_exists};
+use crate::s3::{S3_BASE, s3_url_exists};
 use crate::{
     BaseImage, BuildTarget, Error, NonEmpty, TarDownloadPath, UrlParseError, download_tar,
     parse_url,
@@ -166,8 +166,7 @@ impl TryFrom<RawArtifact> for RubyArtifact {
             key: key.clone(),
             source,
         })?;
-        let bucket = parse_url(S3_BASE_URL).expect("internal constant should be a valid URL");
-        if url.origin() != bucket.origin() {
+        if url.origin() != S3_BASE.origin() {
             return Err(ArtifactError::UrlOutsideBucket {
                 key,
                 url: Box::new(url),
@@ -206,7 +205,7 @@ pub enum ArtifactError {
         source: UrlParseError,
     },
 
-    #[error("{key}: url {url} is not under {S3_BASE_URL}")]
+    #[error("{key}: url {url} is not under {}", *S3_BASE)]
     UrlOutsideBucket { key: VersionTarget, url: Box<Url> },
 }
 
@@ -732,7 +731,10 @@ mod test {
             version: version.parse().unwrap(),
             os: Os::Linux,
             arch,
-            url: format!("{S3_BASE_URL}/{base_image}/{arch}/ruby-{version}.tgz"),
+            url: S3_BASE
+                .join(&format!("{base_image}/{arch}/ruby-{version}.tgz"))
+                .unwrap()
+                .to_string(),
             checksum: "sha256:dd073bda5665e758c3e6f861a6df435175c8e8faf5ec75bc2afaab1e3eebb2c7"
                 .parse()
                 .unwrap(),
@@ -859,7 +861,8 @@ mod test {
         assert_eq!(
             error.to_string(),
             format!(
-                "3.4.0 on heroku-24 (amd64): url https://example.com/ruby-3.4.0.tgz is not under {S3_BASE_URL}"
+                "3.4.0 on heroku-24 (amd64): url https://example.com/ruby-3.4.0.tgz is not under {}",
+                *S3_BASE
             )
         );
     }
@@ -961,7 +964,10 @@ mod test {
         ])
         .to_string();
         let mut rebuilt = artifact("3.4.0", "heroku-24", Arch::Amd64);
-        rebuilt.url = format!("{S3_BASE_URL}/heroku-24/amd64/ruby-3.4.0-7bebeee.tgz");
+        rebuilt.url = S3_BASE
+            .join("heroku-24/amd64/ruby-3.4.0-7bebeee.tgz")
+            .unwrap()
+            .to_string();
         let new = inventory(vec![rebuilt, artifact("3.4.1", "heroku-24", Arch::Amd64)]).to_string();
         let review = review_changes(&old, &new, AllowedChanges::AddOrChange)
             .unwrap()
@@ -1070,17 +1076,19 @@ mod test {
     fn sha_seven_tgz_url_adds_the_short_sha_once() {
         let sha256 = Sha256::digest(b"ruby");
         let sha7 = &hex::encode(sha256)[..7];
-        let url = parse_url(&format!("{S3_BASE_URL}/heroku-24/amd64/ruby-4.0.10.tgz")).unwrap();
-        let expected = format!("{S3_BASE_URL}/heroku-24/amd64/ruby-4.0.10-{sha7}.tgz");
+        let url = S3_BASE.join("heroku-24/amd64/ruby-4.0.10.tgz").unwrap();
+        let expected = S3_BASE
+            .join(&format!("heroku-24/amd64/ruby-4.0.10-{sha7}.tgz"))
+            .unwrap();
 
         let sha_url = sha_seven_tgz_url(&url, &sha256);
-        assert_eq!(sha_url.as_str(), expected);
-        assert_eq!(sha_seven_tgz_url(&sha_url, &sha256).as_str(), expected);
+        assert_eq!(sha_url, expected);
+        assert_eq!(sha_seven_tgz_url(&sha_url, &sha256), expected);
     }
 
     #[test]
     fn build_artifact_records_the_target_checksum_and_url() {
-        let url = parse_url(&format!("{S3_BASE_URL}/heroku-24/arm64/ruby-3.4.0.tgz")).unwrap();
+        let url = S3_BASE.join("heroku-24/arm64/ruby-3.4.0.tgz").unwrap();
         let target = BuildTarget {
             base_image: BaseImage::new("heroku-24").unwrap(),
             arch: Arch::Arm64,
@@ -1099,7 +1107,7 @@ mod test {
 
     #[test]
     fn last_modified_reads_the_s3_header() {
-        let url = parse_url(&format!("{S3_BASE_URL}/heroku-24/amd64/ruby-4.0.10.tgz")).unwrap();
+        let url = S3_BASE.join("heroku-24/amd64/ruby-4.0.10.tgz").unwrap();
         let mut headers = reqwest::header::HeaderMap::new();
         assert!(matches!(
             last_modified(&url, &headers),
@@ -1118,7 +1126,7 @@ mod test {
 
     #[test]
     fn build_artifact_rejects_an_arch_the_base_image_does_not_build() {
-        let url = parse_url(&format!("{S3_BASE_URL}/heroku-22/arm64/ruby-3.4.0.tgz")).unwrap();
+        let url = S3_BASE.join("heroku-22/arm64/ruby-3.4.0.tgz").unwrap();
         let target = BuildTarget {
             base_image: BaseImage::new("heroku-22").unwrap(),
             arch: Arch::Arm64,
