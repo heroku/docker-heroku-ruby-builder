@@ -1,20 +1,15 @@
 use fs_err::{self as fs, File, PathExt};
 use fun_run::CommandWithName;
 use libherokubuildpack::inventory::artifact::Arch;
+use reqwest::Url;
 use reqwest::header::HeaderMap;
-use reqwest::{StatusCode, Url};
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 pub const MIN_RUBY_VERSION: &str = "3.2.1";
 pub const MIN_JRUBY_VERSION: &str = "9.4.7.0";
-pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
-pub static S3_BASE: LazyLock<Url> =
-    LazyLock::new(|| parse_url(S3_BASE_URL).expect("static variable is valid url"));
 
 pub const MAX_RETRY_ATTEMPTS: u8 = 3;
 #[cfg(not(test))]
@@ -64,6 +59,7 @@ mod major_minor;
 pub mod maybe_err;
 mod non_empty;
 pub mod ruby_lang;
+pub mod s3;
 
 pub use base_image::{
     ALL_ARCHITECTURES, BaseImage, BuildTarget, UnknownDistroVersion, build_matrix,
@@ -176,7 +172,7 @@ pub enum Error {
     S3CheckTask(#[source] tokio::task::JoinError),
 
     #[error(transparent)]
-    S3Head(S3HeadError),
+    S3Head(s3::S3HeadError),
 
     #[error("Error {0}")]
     Other(String),
@@ -253,138 +249,6 @@ pub fn parse_url(input: &str) -> Result<Url, UrlParseError> {
         input: input.to_owned(),
         source,
     })
-}
-
-/// The S3 URL of the object at `path`, relative to the bucket root.
-pub fn s3_url(path: &Path) -> Url {
-    let mut url = parse_url(S3_BASE_URL).expect("internal constant should be a valid URL");
-    url.path_segments_mut()
-        .expect("valid base URL")
-        .extend(path.iter().map(|segment| segment.to_string_lossy()));
-    url
-}
-
-/// Whether an artifact is on S3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum S3Status {
-    Present,
-    Missing,
-}
-
-/// The S3 status of an artifact for each target in [`build_matrix`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct S3Presence(BTreeMap<BuildTarget, S3Status>);
-
-impl S3Presence {
-    /// Build targets without the artifact, ordered by base image then architecture.
-    pub fn missing(&self) -> impl Iterator<Item = &BuildTarget> {
-        self.0
-            .iter()
-            .filter(|(_, status)| **status == S3Status::Missing)
-            .map(|(target, _)| target)
-    }
-
-    /// Base images with the artifact present for every one of their architectures.
-    pub fn complete_base_images(&self) -> Vec<BaseImage> {
-        BaseImage::all()
-            .into_iter()
-            .filter(|base_image| {
-                base_image.archs().iter().all(|arch| {
-                    let target = BuildTarget {
-                        base_image: base_image.clone(),
-                        arch: *arch,
-                    };
-                    self.0.get(&target) == Some(&S3Status::Present)
-                })
-            })
-            .collect()
-    }
-}
-
-/// Check concurrently whether the artifact at `url_for(target)` exists for each target in [`build_matrix`].
-pub async fn s3_presence(url_for: impl Fn(&BuildTarget) -> Url) -> Result<S3Presence, Error> {
-    let mut set = tokio::task::JoinSet::new();
-    for target in build_matrix() {
-        let url = url_for(&target);
-        set.spawn(async move {
-            s3_url_exists(url)
-                .await
-                .map(|headers| (target, headers.is_some()))
-        });
-    }
-
-    let mut presence = BTreeMap::new();
-    while let Some(result) = set.join_next().await {
-        let (target, exists) = result.map_err(Error::S3CheckTask)??;
-        let status = if exists {
-            S3Status::Present
-        } else {
-            S3Status::Missing
-        };
-        presence.insert(target, status);
-    }
-    Ok(S3Presence(presence))
-}
-
-/// Performs an HTTP HEAD request to check if a URL returns a successful status.
-pub async fn s3_url_exists(url: Url) -> Result<Option<HeaderMap>, Error> {
-    with_retries(|| s3_url_exists_inner(url.clone()))
-        .await
-        .map_err(Error::S3Head)
-}
-
-pub async fn s3_head_urls(
-    urls: impl IntoIterator<Item = Url>,
-) -> (Vec<(Url, Option<HeaderMap>)>, Vec<S3HeadError>) {
-    let mut set = tokio::task::JoinSet::new();
-    for url in urls {
-        set.spawn(async move {
-            with_retries(|| s3_url_exists_inner(url.clone()))
-                .await
-                .map(|headers| (url, headers))
-        });
-    }
-
-    let mut heads = Vec::new();
-    let mut errors = Vec::new();
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Ok(head)) => heads.push(head),
-            Ok(Err(error)) => errors.push(error),
-            Err(join_error) => errors.push(S3HeadError::JoinError(join_error)),
-        }
-    }
-    (heads, errors)
-}
-
-/// A failed HEAD request to S3.
-#[derive(Debug, thiserror::Error)]
-pub enum S3HeadError {
-    #[error("Failed to request S3: {0}")]
-    Request(#[source] reqwest::Error),
-
-    #[error("Unexpected status {status} checking {url}")]
-    UnexpectedStatus { status: StatusCode, url: Url },
-
-    #[error("S3 async task failed: {0}")]
-    JoinError(#[source] tokio::task::JoinError),
-}
-
-async fn s3_url_exists_inner(url: Url) -> Result<Option<HeaderMap>, S3HeadError> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(S3HeadError::Request)?;
-    let response = client
-        .head(url.clone())
-        .send()
-        .await
-        .map_err(S3HeadError::Request)?;
-    match response.status() {
-        status if status.is_success() => Ok(Some(response.headers().clone())),
-        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => Ok(None),
-        status => Err(S3HeadError::UnexpectedStatus { status, url }),
-    }
 }
 
 pub async fn download_tar(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
@@ -536,34 +400,6 @@ mod test {
     fn minimum_versions_parse() {
         RubyDownloadVersion::new(MIN_RUBY_VERSION).unwrap();
         JRubyVersion::parse(MIN_JRUBY_VERSION).unwrap();
-    }
-
-    #[test]
-    fn s3_url_joins_path_segments() {
-        assert_eq!(
-            s3_url(Path::new("heroku-24/amd64/ruby-3.4.1.tgz")).as_str(),
-            format!("{S3_BASE_URL}/heroku-24/amd64/ruby-3.4.1.tgz")
-        );
-    }
-
-    #[test]
-    fn complete_base_images_need_every_arch() {
-        let heroku_22 = BaseImage::new("heroku-22").unwrap();
-        let heroku_24 = BaseImage::new("heroku-24").unwrap();
-        let target = |base_image: &BaseImage, arch| BuildTarget {
-            base_image: base_image.clone(),
-            arch,
-        };
-        let presence = S3Presence(BTreeMap::from([
-            (target(&heroku_22, Arch::Amd64), S3Status::Present),
-            (target(&heroku_24, Arch::Amd64), S3Status::Present),
-            (target(&heroku_24, Arch::Arm64), S3Status::Missing),
-        ]));
-        assert_eq!(presence.complete_base_images(), vec![heroku_22]);
-        assert_eq!(
-            presence.missing().collect::<Vec<_>>(),
-            vec![&target(&heroku_24, Arch::Arm64)]
-        );
     }
 
     #[test]
