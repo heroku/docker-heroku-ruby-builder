@@ -1,4 +1,5 @@
-use crate::{BuildTarget, Error, MajorMinor, output_ruby_tar_path, s3_url};
+use crate::s3::s3_url;
+use crate::{BuildTarget, Error, MajorMinor, output_ruby_tar_path};
 use gem_version::GemVersion;
 use reqwest::Url;
 use std::cmp::Ordering;
