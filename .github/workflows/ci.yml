@@ -163,6 +163,10 @@ jobs:
           test -f \
              ./output/${{matrix.base_image}}/ruby-*-jruby-${{matrix.version}}.tgz
           ls ./output/${{matrix.base_image}}/ruby-*-jruby-${{matrix.version}}-???????.tgz
+          test -f \
+             ./output/${{matrix.base_image}}/amd64/ruby-*-jruby-${{matrix.version}}.tgz
+          test -f \
+             ./output/${{matrix.base_image}}/arm64/ruby-*-jruby-${{matrix.version}}.tgz
 
   ruby_on_conflict_test:
     runs-on: ubuntu-24.04
