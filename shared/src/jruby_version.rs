@@ -31,9 +31,8 @@ impl JRubyKeys {
         base_image: &BaseImage,
     ) -> Self {
         let stack_dir = Path::new("").join(base_image.to_string());
-        let mut output = NonEmpty::new(stack_dir.join(Self::version_stdlib_tgz(version, stdlib)));
-        // TODO move to `jruby/jruby-{version}` to avoid writing to a stack directory. No code was using `{stack}/jruby-{version}.tgz`
-        // output.push(stack_dir.join(format!("jruby-{version}.tgz")));
+        let mut output = NonEmpty::new(Path::new("jruby").join(format!("jruby-{version}.tgz")));
+        output.push(stack_dir.join(Self::version_stdlib_tgz(version, stdlib)));
         for cpu_arch in ALL_ARCHITECTURES {
             output.push(
                 stack_dir
@@ -211,22 +210,20 @@ mod tests {
         assert_eq!(
             keys.relative_paths(),
             &[
+                "jruby/jruby-9.4.7.0.tgz",
                 "heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
             ]
             .map(PathBuf::from)
         );
-        assert_eq!(
-            keys.primary_path(),
-            Path::new("heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz")
-        );
+        assert_eq!(keys.primary_path(), Path::new("jruby/jruby-9.4.7.0.tgz"));
 
         let sha256 = <Sha256 as sha2::Digest>::digest(b"jruby");
         assert_eq!(
             keys.sha_seven_path(&sha256),
             PathBuf::from(format!(
-                "heroku-26/ruby-4.0.10-jruby-9.4.7.0-{}.tgz",
+                "jruby/jruby-9.4.7.0-{}.tgz",
                 &hex::encode(sha256)[..7]
             ))
         );
@@ -234,6 +231,7 @@ mod tests {
         assert_eq!(
             keys.urls(),
             &[
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
@@ -242,7 +240,7 @@ mod tests {
         );
         assert_eq!(
             keys.primary_url().as_str(),
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz"
+            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz"
         );
     }
 
