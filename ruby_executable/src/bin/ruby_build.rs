@@ -55,7 +55,7 @@ fn ruby_dockerfile_path() -> PathBuf {
         .join("Dockerfile")
 }
 
-async fn ruby_build(args: &RubyArgs) -> Result<BuildStatus, Box<dyn std::error::Error>> {
+async fn call(args: &RubyArgs) -> Result<BuildStatus, Box<dyn std::error::Error>> {
     let RubyArgs {
         arch,
         version,
@@ -185,7 +185,7 @@ fn cp_file_sha_seven_same_dir(path: &Path) -> Result<PathBuf, Box<dyn std::error
 async fn main() {
     let args = RubyArgs::parse();
     let metadata = args.job_metadata.as_deref();
-    match ruby_build(&args).await {
+    match call(&args).await {
         Ok(status) => {
             if let Err(e) = write_job_metadata(metadata, "status", status.as_str()) {
                 print::error(format!("Failed to write job metadata: {e}"));
