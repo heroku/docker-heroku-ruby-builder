@@ -6,13 +6,14 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-pub static S3_BASE_URL: &str = "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com";
-pub static S3_BASE: LazyLock<Url> =
-    LazyLock::new(|| parse_url(S3_BASE_URL).expect("static variable is valid url"));
+pub static S3_BASE: LazyLock<Url> = LazyLock::new(|| {
+    parse_url("https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com")
+        .expect("static variable is valid url")
+});
 
 /// The S3 URL of the object at `path`, relative to the bucket root.
 pub fn s3_url(path: &Path) -> Url {
-    let mut url = parse_url(S3_BASE_URL).expect("internal constant should be a valid URL");
+    let mut url = S3_BASE.clone();
     url.path_segments_mut()
         .expect("valid base URL")
         .extend(path.iter().map(|segment| segment.to_string_lossy()));
@@ -150,8 +151,8 @@ mod test {
     #[test]
     fn s3_url_joins_path_segments() {
         assert_eq!(
-            s3_url(Path::new("heroku-24/amd64/ruby-3.4.1.tgz")).as_str(),
-            format!("{S3_BASE_URL}/heroku-24/amd64/ruby-3.4.1.tgz")
+            s3_url(Path::new("heroku-24/amd64/ruby-3.4.1.tgz")),
+            S3_BASE.join("heroku-24/amd64/ruby-3.4.1.tgz").unwrap()
         );
     }
 
