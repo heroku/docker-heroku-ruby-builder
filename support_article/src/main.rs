@@ -6,14 +6,17 @@
 
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
+use fs_err as fs;
 use indoc::formatdoc;
-use jruby_executable::github_releases;
-use shared::MajorMinor;
 use shared::github::{self, GitHubTokenArg};
+use shared::inventory::{RubyInventory, version_target};
 use shared::maybe_err::ResultVec;
 use shared::ruby_lang::{BRANCHES_URL, RELEASES_URL, ruby_lang_branches, ruby_lang_versions};
+use shared::{BuildTarget, JRubyVersion, MajorMinor};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt::Display;
+use std::path::PathBuf;
 use support_article::jruby_table::{self, JRubyTable};
 use support_article::ruby_table::{self, RubyTable};
 
@@ -47,6 +50,10 @@ struct TableArgs {
     /// Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`.
     #[arg(long)]
     minimum_jruby_major_minor: MajorMinor,
+
+    /// Path to the jruby inventory.
+    #[arg(long, default_value = "jruby_inventory.toml")]
+    jruby_inventory: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -106,15 +113,23 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
         print::sub_bullet(format!("{} ({:?})", row.major_minor, row.lifecycle));
     }
 
-    print::bullet(format!("Fetching {}", *github_releases::RELEASES_URL));
-    let jruby_releases = all_ok(
-        github_releases::fetch_releases(gh_token).await,
-        "JRuby releases",
-    )?;
+    print::bullet("Reading JRuby inventory");
+    let inventory = fs::read_to_string(&args.jruby_inventory)?.parse::<RubyInventory>()?;
+    let held: BTreeSet<(JRubyVersion, BuildTarget)> = version_target::<JRubyVersion, _>(&inventory)
+        .map_err(|errors| {
+            format!(
+                "Failed reading JRuby inventory versions:\n{}",
+                errors
+                    .iter()
+                    .map(|error| format!("- {error}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        })?
+        .into_keys()
+        .collect();
 
-    print::bullet("Checking S3 for JRuby builds");
-    let jruby_builds =
-        jruby_table::builds(&jruby_releases, args.minimum_jruby_major_minor, gh_token).await?;
+    let jruby_builds = jruby_table::builds(held, args.minimum_jruby_major_minor, gh_token).await?;
     let jruby = JRubyTable::new(&jruby_builds, args.minimum_jruby_major_minor)?;
     for row in &jruby.rows {
         print::sub_bullet(row.major_minor.to_string());
@@ -197,7 +212,7 @@ mod tests {
         insta::assert_snapshot!(shared::help(Cli::command(), &["print"]), @r"
         Print the generated table HTML
 
-        Usage: support_article print --gh-token <TOKEN> --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR> --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
+        Usage: support_article print [OPTIONS] --gh-token <TOKEN> --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR> --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
 
         Options:
               --gh-token <TOKEN>
@@ -206,6 +221,8 @@ mod tests {
                   Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1`
               --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
                   Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`
+              --jruby-inventory <JRUBY_INVENTORY>
+                  Path to the jruby inventory [default: jruby_inventory.toml]
           -h, --help
                   Print help
         ");
