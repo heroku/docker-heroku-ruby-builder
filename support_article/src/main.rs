@@ -82,16 +82,7 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     let inventory = fs::read_to_string(&args.ruby_inventory)?.parse::<RubyInventory>()?;
     let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> =
         version_target::<RubyDownloadVersion, _>(&inventory)
-            .map_err(|errors| {
-                format!(
-                    "Failed reading JRuby inventory versions:\n{}",
-                    errors
-                        .iter()
-                        .map(|error| format!("- {error}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )
-            })?
+            .map_err(|errors| errors.summary("Failed reading Ruby inventory versions"))?
             .into_keys()
             .collect();
     let ruby_builds = ruby_table::builds(held, args.minimum_ruby_major_minor);
@@ -103,16 +94,7 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     print::bullet("Reading JRuby inventory");
     let inventory = fs::read_to_string(&args.jruby_inventory)?.parse::<RubyInventory>()?;
     let held: BTreeSet<(JRubyVersion, BuildTarget)> = version_target::<JRubyVersion, _>(&inventory)
-        .map_err(|errors| {
-            format!(
-                "Failed reading JRuby inventory versions:\n{}",
-                errors
-                    .iter()
-                    .map(|error| format!("- {error}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            )
-        })?
+        .map_err(|errors| errors.summary("Failed reading JRuby inventory versions"))?
         .into_keys()
         .collect();
 
