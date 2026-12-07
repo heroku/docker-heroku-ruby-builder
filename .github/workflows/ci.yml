@@ -160,9 +160,13 @@ jobs:
             --artifact-dir ./output
       - name: Verify output paths
         run: |
-          test -f \
-             ./output/jruby/jruby-${{matrix.version}}.tgz
-          ls ./output/jruby/jruby-${{matrix.version}}-???????.tgz
+          if [ "${{matrix.base_image}}" = "heroku-26" ]; then
+            test -f \
+               ./output/jruby/jruby-${{matrix.version}}.tgz
+            ls ./output/jruby/jruby-${{matrix.version}}-???????.tgz
+          else
+            test ! -e ./output/jruby
+          fi
           test -f \
              ./output/${{matrix.base_image}}/ruby-*-jruby-${{matrix.version}}.tgz
           test -f \

@@ -15,6 +15,7 @@ use shared::{
 use std::convert::From;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Instant;
 
 #[derive(clap::ValueEnum, Clone, Debug)]
@@ -71,6 +72,9 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
         .ruby_stdlib_version()?;
 
     let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image);
+    let primary = volume_output_dir.join(keys.primary_path());
+    let heroku_26 = BaseImage::from_str("heroku-26").expect("hard coded value is valid base image");
+
     let temp_dir = tempfile::tempdir()?;
     let extracted_path = temp_dir.path().join("extracted");
     let tar = temp_dir.path().join("temp.tgz");
@@ -97,16 +101,11 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                 }
             }
 
-            if missing.is_empty() {
-                print::bullet("All keys exist, skipping");
-                return Ok(BuildStatus::Skipped);
-            } else {
-                if let Some(url) = download {
-                    print::sub_bullet(format!("Download existing archive {url}"));
-                    download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
-                }
-                missing
+            if let Some(url) = download {
+                print::sub_bullet(format!("Download existing archive {url}"));
+                download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
             }
+            missing
         }
         OnConflict::Overwrite => {
             print::bullet(format!("Skipping existence check ({on_conflict:?})"));
@@ -115,7 +114,16 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                 .map(|relative| volume_output_dir.join(relative))
                 .collect::<Vec<_>>()
         }
-    };
+    }
+    .into_iter()
+    // Only build primary (stackless) URL on one stack
+    .filter(|path| *path != primary || *base_image == heroku_26)
+    .collect::<Vec<_>>();
+
+    if desired_paths.is_empty() {
+        print::bullet("All keys exist, skipping");
+        return Ok(BuildStatus::Skipped);
+    }
 
     if !tar.fs_err_try_exists()? {
         let jruby_dir =
@@ -124,7 +132,6 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     }
 
     print::bullet("Creating archives");
-    let primary = volume_output_dir.join(keys.primary_path());
     for path in desired_paths {
         print::sub_bullet(format!("Write {}", path.display()));
         fs::create_dir_all(path.parent().expect("S3 keys have a lexical path parent"))?;
