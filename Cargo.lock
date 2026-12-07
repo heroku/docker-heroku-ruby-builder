@@ -1784,7 +1784,6 @@ dependencies = [
  "shared",
  "thiserror",
  "tokio",
- "url",
 ]
 
 [[package]]
