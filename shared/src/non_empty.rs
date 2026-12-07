@@ -113,9 +113,97 @@ impl<T> TryFrom<Vec<T>> for NonEmpty<T> {
     }
 }
 
+/// A collection of one or more items and a summary of the collection
+///
+/// Can effectively turn a collection of errors into a single error
+#[derive(Debug, PartialEq, Eq)]
+pub struct Summary<T>(String, NonEmpty<T>);
+
+impl<T> Summary<T> {
+    pub fn summary(&self) -> &str {
+        &self.0
+    }
+
+    pub fn non_empty(&self) -> &NonEmpty<T> {
+        &self.1
+    }
+
+    pub fn into_inner(self) -> NonEmpty<T> {
+        self.1
+    }
+}
+
+impl<T> std::error::Error for Summary<T> where T: Display + std::fmt::Debug {}
+
+impl<T> Display for Summary<T>
+where
+    T: Display,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "{}\n", self.0)?;
+        for error in &self.1 {
+            let error = error.to_string();
+            let mut lines = error.lines();
+            writeln!(f, "- {}", lines.next().unwrap_or_default())?;
+            for line in lines {
+                if line.is_empty() {
+                    writeln!(f)?;
+                } else {
+                    writeln!(f, "  {line}")?;
+                }
+            }
+        }
+        writeln!(f)
+    }
+}
+
+impl<T> NonEmpty<T>
+where
+    T: Display,
+{
+    pub fn summary(self, summary: impl Into<String>) -> Summary<T> {
+        Summary(summary.into(), self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_errors() {
+        let mut items = NonEmpty::new("one");
+        items.push("two");
+        items.push("three");
+
+        insta::assert_snapshot!(
+            items.summary("OhNo, not again!").to_string(), @r"
+            OhNo, not again!
+
+            - one
+            - two
+            - three
+            "
+        );
+    }
+
+    #[test]
+    fn summary_indents_multi_line_items_under_their_bullet() {
+        let mut items = NonEmpty::new("9.4.x.0\n    ^\n\ninvalid version");
+        items.push("two");
+
+        insta::assert_snapshot!(
+            items.summary("Failed").to_string(), @r"
+            Failed
+
+            - 9.4.x.0
+                  ^
+
+              invalid version
+            - two
+            "
+        );
+    }
 
     #[test]
     fn map_keeps_every_item_in_order() {
