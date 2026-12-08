@@ -226,13 +226,13 @@ pub enum DevCenterError {
     RateLimited,
 
     /// Any other non-success status.
-    #[error("Unexpected Dev Center response {status}: {body}")]
-    Unexpected {
-        /// The HTTP status returned.
-        status: StatusCode,
-        /// The raw response body.
-        body: String,
-    },
+    #[error(
+        "Unexpected Dev Center response {status} from {url}: {body}",
+        status = .0.status(),
+        url = .0.url(),
+        body = .0.body()
+    )]
+    Unexpected(StatusUnexpected),
 
     /// A publish POST was accepted but Dev Center left the entry an unpublished
     /// draft, so the publish did not take effect and the entry is not visible.
@@ -245,13 +245,41 @@ pub enum DevCenterError {
     },
 }
 
+/// A non-success Dev Center response that no other [`DevCenterError`] variant covers.
+#[derive(Debug)]
+pub struct StatusUnexpected {
+    url: Url,
+    body: String,
+    status: StatusCode,
+}
+
+impl StatusUnexpected {
+    /// The requested URL.
+    #[must_use]
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// The raw response body.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// The HTTP status returned.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+}
+
 impl DevCenterError {
     /// Whether retrying the request could plausibly succeed. Transport blips, rate
     /// limiting, and server errors are transient; auth and validation failures are not.
     fn is_retryable(&self) -> bool {
         match self {
             DevCenterError::Transport(_) | DevCenterError::RateLimited => true,
-            DevCenterError::Unexpected { status, .. } => status.is_server_error(),
+            DevCenterError::Unexpected(response) => response.status().is_server_error(),
             DevCenterError::AccessDenied
             | DevCenterError::Validation { .. }
             | DevCenterError::PublishedAsDraft { .. } => false,
@@ -611,10 +639,11 @@ async fn list_changelog_items_page(
             .map_err(DevCenterError::Transport),
         StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
         StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected {
-            status,
+        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
+            url: response.url().clone(),
             body: error_body(response).await,
-        }),
+            status,
+        })),
     }
 }
 
@@ -657,10 +686,11 @@ async fn post_changelog_item(
             body: error_body(response).await,
         }),
         StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected {
-            status,
+        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
+            url: response.url().clone(),
             body: error_body(response).await,
-        }),
+            status,
+        })),
     }
 }
 
@@ -939,6 +969,29 @@ mod test {
             .unwrap_err();
 
         assert!(matches!(error, DevCenterError::RateLimited));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn maps_other_statuses_to_unexpected_with_url_and_body() {
+        let (addr, _requests) = spawn_router(|_method, _url| (418, "short and stout".to_string()));
+
+        let error = post_changelog_item(&addr, &token(), &draft("t", "c"))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        assert_eq!(response.url().path(), "/api/v1/private/changelog_items");
+        assert_eq!(response.body(), "short and stout");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Unexpected Dev Center response 418 I'm a teapot from {}: short and stout",
+                response.url()
+            )
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
