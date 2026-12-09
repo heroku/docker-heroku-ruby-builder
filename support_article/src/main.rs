@@ -34,6 +34,9 @@ struct Cli {
 enum Command {
     /// Print the generated table HTML.
     Print(PrintArgs),
+
+    /// Create the Dev Center article via the Dev Center private API.
+    Devcenter(DevcenterArgs),
 }
 
 #[derive(Args, Debug)]
@@ -60,6 +63,12 @@ struct TableArgs {
 
 #[derive(Args, Debug)]
 struct PrintArgs {
+    #[command(flatten)]
+    tables: TableArgs,
+}
+
+#[derive(Args, Debug)]
+struct DevcenterArgs {
     #[command(flatten)]
     tables: TableArgs,
 }
@@ -129,6 +138,7 @@ async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
 async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
+        Command::Devcenter(_args) => todo!(),
         Command::Print(args) => print_call(args).await,
     };
 
@@ -155,8 +165,9 @@ mod tests {
         Usage: support_article <COMMAND>
 
         Commands:
-          print  Print the generated table HTML
-          help   Print this message or the help of the given subcommand(s)
+          print      Print the generated table HTML
+          devcenter  Create the Dev Center article via the Dev Center private API
+          help       Print this message or the help of the given subcommand(s)
 
         Options:
           -h, --help  Print help
