@@ -7,13 +7,16 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
-use jruby_executable::github_releases::{self, RELEASES_URL, s3_url_to_check};
+use jruby_executable::github_releases::{self, RELEASES_URL};
 use jruby_executable::jruby_build_properties;
-use shared::JRubyVersion;
+use shared::RubyDownloadVersion;
 use shared::github::{GitHubToken, GitHubTokenArg};
-use shared::{RubyDownloadVersion, S3Presence, s3_presence};
+use shared::jruby_version::JRubyKeys;
+use shared::{BaseImage, JRubyVersion, s3_head_urls};
+use std::collections::{BTreeMap, BTreeSet};
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
+use url::Url;
 
 #[derive(Parser, Debug)]
 #[command(about = "Check for JRuby releases missing from Heroku S3")]
@@ -55,17 +58,6 @@ async fn resolve_stdlib_version(
         .await
         .and_then(|props| props.ruby_stdlib_version())?;
     Ok((version, stdlib))
-}
-
-/// Check whether `version`'s prebuilt binary already exists on S3 for every
-/// supported base image and supported architecture
-async fn check_version_on_s3(
-    version: JRubyVersion,
-    ruby_stdlib_version: RubyDownloadVersion,
-) -> Result<(JRubyVersion, S3Presence), shared::Error> {
-    let presence =
-        s3_presence(|target| s3_url_to_check(&version, &ruby_stdlib_version, target)).await?;
-    Ok((version, presence))
 }
 
 /// Attaches human-facing stage context (e.g. "resolving stdlib version") to a
@@ -137,47 +129,34 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     }
 
     print::bullet("Check S3 for missing binaries");
-    let mut s3_set = JoinSet::new();
-    for (version, stdlib) in resolved {
-        s3_set.spawn(check_version_on_s3(version, stdlib));
+    let url_to_version = resolved
+        .iter()
+        .flat_map(|(version, stdlib)| {
+            BaseImage::all().into_iter().flat_map(move |base_image| {
+                JRubyKeys::new(version, stdlib, &base_image)
+                    .urls()
+                    .into_iter()
+                    .map(move |url| (url, version.clone()))
+            })
+        })
+        .collect::<BTreeMap<Url, JRubyVersion>>();
+
+    let (heads, head_errors) = s3_head_urls(url_to_version.keys().cloned()).await;
+    errors.extend(head_errors.into_iter().map(Box::from));
+
+    let missing = heads
+        .into_iter()
+        .filter_map(|(url, exists)| exists.is_none().then_some(url))
+        .collect::<BTreeSet<_>>();
+
+    for url in &missing {
+        print::sub_bullet(format!("Missing {url}"));
     }
 
-    let mut versions_to_build = Vec::new();
-    while let Some(result) = s3_set.join_next().await {
-        match result {
-            Ok(Ok((version, presence))) if presence.missing().next().is_none() => {
-                if errors.is_empty() {
-                    print::sub_bullet(format!("{version}: all binaries present"));
-                }
-            }
-            Ok(Ok((version, presence))) => {
-                let missing = presence
-                    .missing()
-                    .map(|target| format!("{}/{}", target.base_image.name(), target.arch))
-                    .collect::<Vec<_>>();
-                print::sub_bullet(format!(
-                    "{version}: missing {} base image(s): {}",
-                    missing.len(),
-                    missing.join(", ")
-                ));
-                versions_to_build.push(version);
-            }
-            Ok(Err(e)) => {
-                print::warning(format!("Error checking version: {e}"));
-                errors.push(Box::new(StageError {
-                    context: "checking S3 for version".to_string(),
-                    source: e.into(),
-                }));
-            }
-            Err(join_err) => {
-                print::warning(format!("Task panicked checking version: {join_err}"));
-                errors.push(Box::new(StageError {
-                    context: "task panicked checking S3 for version".to_string(),
-                    source: Box::new(join_err),
-                }));
-            }
-        }
-    }
+    let versions_to_build = missing
+        .into_iter()
+        .filter_map(|url| url_to_version.get(&url).cloned())
+        .collect::<BTreeSet<_>>();
 
     fs::write(
         &args.output,

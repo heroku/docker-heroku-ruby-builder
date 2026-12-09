@@ -2,11 +2,11 @@
 
 use serde::Deserialize;
 use shared::github::{self, GitHubToken};
+use shared::jruby_version::JRubyKeys;
 use shared::maybe_err::ResultVec;
-use shared::{BuildTarget, RubyDownloadVersion, output_jruby_tar_path, parse_url, s3_url};
+use shared::{BuildTarget, RubyDownloadVersion, parse_url};
 use shared::{JRubyVersion, WinnowParseError};
 use std::future::Future;
-use std::path::Path;
 use url::Url;
 
 pub static RELEASES_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
@@ -111,13 +111,7 @@ pub fn s3_url_to_check(
     ruby_stdlib_version: &RubyDownloadVersion,
     target: &BuildTarget,
 ) -> Url {
-    s3_url(&output_jruby_tar_path(
-        Path::new(""),
-        version,
-        ruby_stdlib_version,
-        &target.base_image,
-        Some(&target.arch),
-    ))
+    JRubyKeys::new(version, ruby_stdlib_version, &target.base_image).primary_url()
 }
 
 /// List every non-prerelease JRuby version from the GitHub releases API.
@@ -158,20 +152,16 @@ mod tests {
                 .to_string()
             })
             .collect::<Vec<_>>();
-        assert_eq!(urls.len(), 5);
-
-        for expected in [
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/arm64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-3.1.4-jruby-9.4.7.0.tgz",
-        ] {
-            assert!(
-                urls.iter().find(|url| *url == expected).is_some(),
-                "expected `{expected}` in collection but it was not found:\n{urls:?}"
-            );
-        }
+        assert_eq!(
+            urls,
+            [
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
+            ]
+        );
     }
 
     #[tokio::test]

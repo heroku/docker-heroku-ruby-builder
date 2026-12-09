@@ -1,19 +1,89 @@
-//! JRuby's four-segment version scheme: `major.minor.patch.extra` (e.g. `9.4.7.0`).
+//! JRuby version related logic
 //!
-//! The first three segments roughly track semantic versioning. The fourth
-//! (`extra`) is a JRuby-specific maintenance level, bumped for JRuby-internal
-//! fixes that don't change the implemented Ruby language version. JRuby uses
-//! four segments to keep its own version distinct from the Ruby version it
-//! implements (e.g. JRuby `9.4.7.0` implements Ruby `3.1.x`).
+//! - [`JRubyVersion`] four-segment version scheme: `major.minor.patch.extra` (e.g. `9.4.7.0`).
+//! - [`JRubyKeys`] S3 keys for a given JRuby binary
 
-use crate::{MajorMinor, WinnowParseError};
+use crate::inventory::sha_seven;
+use crate::{
+    ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, S3_BASE,
+    WinnowParseError,
+};
 use gem_version::GemVersion;
+use sha2::Sha256;
+use sha2::digest::Output;
 use std::fmt;
+use std::path::{Path, PathBuf};
+use url::Url;
 use winnow::Parser;
 use winnow::ascii::dec_uint;
 use winnow::combinator::{eof, seq};
 use winnow::error::{StrContext, StrContextValue};
 use winnow::token::literal;
+
+/// Desired set of S3 keys to a JRuby binary
+#[derive(Debug, Clone, Eq, PartialEq, PartialOrd, Ord, Hash)]
+pub struct JRubyKeys(NonEmpty<PathBuf>);
+
+impl JRubyKeys {
+    pub fn new(
+        version: &JRubyVersion,
+        stdlib: &RubyDownloadVersion,
+        base_image: &BaseImage,
+    ) -> Self {
+        let stack_dir = Path::new("").join(base_image.to_string());
+        let mut output = NonEmpty::new(stack_dir.join(Self::version_stdlib_tgz(version, stdlib)));
+        // TODO move to `jruby/jruby-{version}` to avoid writing to a stack directory. No code was using `{stack}/jruby-{version}.tgz`
+        // output.push(stack_dir.join(format!("jruby-{version}.tgz")));
+        for cpu_arch in ALL_ARCHITECTURES {
+            output.push(
+                stack_dir
+                    .join(cpu_arch.to_string())
+                    .join(Self::version_stdlib_tgz(version, stdlib)),
+            );
+        }
+        Self(output)
+    }
+
+    pub fn primary_path(&self) -> &Path {
+        self.0.first()
+    }
+
+    pub fn primary_url(&self) -> Url {
+        S3_BASE
+            .join(self.0.first().to_str().expect("all S3 keys are UTF-8"))
+            .expect("S3_BASE is a valid URL and input paths are relative")
+    }
+
+    pub fn sha_seven_path(&self, sha256: &Output<Sha256>) -> PathBuf {
+        let primary = self.primary_path();
+        let stem = primary
+            .file_stem()
+            .expect("primary path has a file name")
+            .to_str()
+            .expect("all S3 keys are UTF-8");
+        primary.with_file_name(format!("{stem}-{}.tgz", sha_seven(sha256)))
+    }
+
+    fn version_stdlib_tgz(version: &JRubyVersion, stdlib: &RubyDownloadVersion) -> String {
+        format!("ruby-{stdlib}-jruby-{version}.tgz")
+    }
+
+    pub fn relative_paths(&self) -> &NonEmpty<PathBuf> {
+        &self.0
+    }
+
+    pub fn urls(&self) -> Vec<Url> {
+        self.0
+            .iter()
+            .map(|path| path.to_str().expect("all S3 keys are UTF-8"))
+            .map(|path| {
+                S3_BASE
+                    .join(path)
+                    .expect("S3_BASE is a valid URL and input paths are relative")
+            })
+            .collect()
+    }
+}
 
 /// A parsed JRuby version: four numeric segments, `major.minor.patch.extra`.
 ///
@@ -129,6 +199,52 @@ fn parse_version(input: &mut &str) -> winnow::Result<JRubyVersion> {
 mod tests {
     use super::*;
     use indoc::indoc;
+
+    #[test]
+    fn test_jruby_keys() {
+        let keys = JRubyKeys::new(
+            &JRubyVersion::parse("9.4.7.0").unwrap(),
+            &RubyDownloadVersion::new("4.0.10").unwrap(),
+            &BaseImage::new("heroku-26").unwrap(),
+        );
+
+        assert_eq!(
+            keys.relative_paths(),
+            &[
+                "heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            keys.primary_path(),
+            Path::new("heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz")
+        );
+
+        let sha256 = <Sha256 as sha2::Digest>::digest(b"jruby");
+        assert_eq!(
+            keys.sha_seven_path(&sha256),
+            PathBuf::from(format!(
+                "heroku-26/ruby-4.0.10-jruby-9.4.7.0-{}.tgz",
+                &hex::encode(sha256)[..7]
+            ))
+        );
+
+        assert_eq!(
+            keys.urls(),
+            &[
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
+            ]
+            .map(|string| crate::parse_url(string).unwrap())
+        );
+        assert_eq!(
+            keys.primary_url().as_str(),
+            "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz"
+        );
+    }
 
     #[test]
     fn test_parse_valid_version() {

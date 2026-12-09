@@ -614,7 +614,7 @@ pub fn last_modified(
         .map_err(|_| missing())
 }
 
-fn sha_seven(sha256: &[u8]) -> String {
+pub(crate) fn sha_seven(sha256: &[u8]) -> String {
     hex::encode(sha256)[..7].to_string()
 }
 
@@ -689,14 +689,16 @@ async fn download_sha256(url: &Url) -> Result<ChecksumDownload, ChecksumError> {
 
 /// Returns the sha256 hash of the file at the given path
 pub fn sha256_from_path(path: &Path) -> Result<String, Error> {
-    digest::<Sha256>(fs::File::open(path).map_err(Error::FsError)?)
-        .map(hex::encode)
-        .map_err(|e| {
-            Error::Other(format!(
-                "Error {e} calculating sha256 for {path}",
-                path = path.display()
-            ))
-        })
+    checksum_from_path(path).map(hex::encode)
+}
+
+pub fn checksum_from_path(path: &Path) -> Result<Output<Sha256>, Error> {
+    digest::<Sha256>(fs::File::open(path).map_err(Error::FsError)?).map_err(|e| {
+        Error::Other(format!(
+            "Error {e} calculating sha256 for {path}",
+            path = path.display()
+        ))
+    })
 }
 
 pub fn digest<D>(mut input: impl Read) -> Result<sha2::digest::Output<D>, std::io::Error>
