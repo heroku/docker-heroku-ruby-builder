@@ -124,6 +124,8 @@ pub struct NewChangelogItem {
 pub struct CreatedChangelogItem {
     /// The new changelog item's id.
     pub id: u64,
+    /// The entry heading.
+    pub title: String,
     /// Timestamp the item was published, or `None` when it was created as a draft.
     #[serde(default)]
     pub published_at: Option<DateTime<Utc>>,
@@ -176,6 +178,7 @@ impl ExistingChangelogItem {
     fn into_created(self) -> CreatedChangelogItem {
         CreatedChangelogItem {
             id: self.id,
+            title: self.title,
             published_at: self.published_at,
         }
     }
@@ -854,8 +857,12 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn posts_a_draft_and_parses_the_response() {
-        let (addr, requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":42,"published_at":null}"#.to_string()));
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":42,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            )
+        });
 
         let created = post_changelog_item(&addr, &token(), &draft("A title", "Some content"))
             .await
@@ -889,7 +896,8 @@ mod test {
         let (addr, requests) = spawn_router(|_method, _url| {
             (
                 201,
-                r#"{"id":7,"published_at":"2026-09-15T00:00:00Z"}"#.to_string(),
+                r#"{"id":7,"title":"Ruby 3.4.1","published_at":"2026-09-15T00:00:00Z"}"#
+                    .to_string(),
             )
         });
 
@@ -906,8 +914,12 @@ mod test {
     async fn created_response_rejects_a_blank_published_at() {
         // The API sends `null` or a real timestamp; a blank string is malformed
         // and must not be read as "published".
-        let (addr, _requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":1,"published_at":""}"#.to_string()));
+        let (addr, _requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":1,"title":"Ruby 3.4.1","published_at":""}"#.to_string(),
+            )
+        });
 
         let error = post_changelog_item(&addr, &token(), &publish("T", "C"))
             .await
@@ -1080,8 +1092,12 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn draft_creation_creates_without_scanning() {
-        let (addr, requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":99,"published_at":null}"#.to_string()));
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":99,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            )
+        });
 
         let outcome = create_changelog_item(&addr, &token(), &draft("t", "c"))
             .await
@@ -1124,7 +1140,8 @@ mod test {
             "GET" => (200, r#"{"results":[],"next_page":null}"#.to_string()),
             _ => (
                 201,
-                r#"{"id":100,"published_at":"2026-09-21T00:00:00Z"}"#.to_string(),
+                r#"{"id":100,"title":"Ruby 3.4.1","published_at":"2026-09-21T00:00:00Z"}"#
+                    .to_string(),
             ),
         });
 
@@ -1150,7 +1167,10 @@ mod test {
         // publish silently did not take effect.
         let (addr, _requests) = spawn_router(|method, _url| match method {
             "GET" => (200, r#"{"results":[],"next_page":null}"#.to_string()),
-            _ => (201, r#"{"id":55,"published_at":null}"#.to_string()),
+            _ => (
+                201,
+                r#"{"id":55,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            ),
         });
 
         let error = publish_guarding_duplicates_since(
@@ -1216,7 +1236,8 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":99,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":99,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
@@ -1249,7 +1270,8 @@ mod test {
             if method != "GET" {
                 return (
                     201,
-                    r#"{"id":99,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":99,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 );
             }
             if url.contains("page=1&") {
@@ -1388,7 +1410,8 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":88,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":88,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
@@ -1434,7 +1457,8 @@ mod test {
             "GET" => (401, r#"{"error":"Access denied"}"#.to_string()),
             _ => (
                 201,
-                r#"{"id":1,"published_at":"2026-09-20T00:00:00Z"}"#.to_string(),
+                r#"{"id":1,"title":"Ruby 3.4.1","published_at":"2026-09-20T00:00:00Z"}"#
+                    .to_string(),
             ),
         });
 
@@ -1470,7 +1494,8 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":9,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":9,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
@@ -1504,7 +1529,8 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":100,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":100,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
@@ -1541,7 +1567,8 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":101,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":101,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
@@ -1581,6 +1608,7 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 3820,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
@@ -1603,6 +1631,7 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 77,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: None,
         });
 
@@ -1654,6 +1683,7 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 3820,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
@@ -1679,6 +1709,7 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 1,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: None,
         });
 
@@ -1705,6 +1736,7 @@ mod test {
     fn displays_created_published_entry() {
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 100,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
@@ -1718,6 +1750,7 @@ mod test {
     fn displays_created_draft_entry() {
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 101,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: None,
         });
 
