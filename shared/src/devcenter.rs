@@ -391,7 +391,7 @@ pub async fn create_changelog_item(
 ) -> Result<CreateOutcome, DevCenterError> {
     let host = host.unwrap_or(&DEVCENTER_HOST);
     if item.status == Status::Published {
-        publish_guarding_duplicates_since(host, token, item, Utc::now()).await
+        publish_guarding_duplicates_since(token, item, Utc::now(), Some(host)).await
     } else {
         // Allow duplicate draft posts for testing against the live server. They do not
         // show up to customers, but will create real database entries.
@@ -535,11 +535,12 @@ async fn find_changelog_items_by_title(
 /// separating a pre-existing duplicate from this call's own (possibly retried)
 /// creation -- can be supplied deterministically in tests.
 async fn publish_guarding_duplicates_since(
-    host: &Url,
     token: &DevCenterToken,
     item: &NewChangelogItem,
     started_at: DateTime<Utc>,
+    host: Option<&Url>,
 ) -> Result<CreateOutcome, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut attempts: u8 = 0;
     let mut posted = false;
     loop {
@@ -1167,10 +1168,10 @@ mod test {
         });
 
         let error = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1196,10 +1197,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1236,10 +1237,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1286,10 +1287,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1330,10 +1331,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1371,10 +1372,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1410,10 +1411,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1433,10 +1434,10 @@ mod test {
         });
 
         let error = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1456,10 +1457,10 @@ mod test {
         });
 
         let error = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1494,10 +1495,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1529,10 +1530,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "regenerated body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1567,10 +1568,10 @@ mod test {
         });
 
         let outcome = publish_guarding_duplicates_since(
-            &addr,
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
