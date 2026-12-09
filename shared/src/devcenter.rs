@@ -512,6 +512,14 @@ async fn changelog_item_post_no_retry(
 #[serde(transparent)]
 pub struct ArticleId(pub u64);
 
+impl ArticleId {
+    fn url(&self, host: Option<Url>) -> Url {
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!("/api/v1/private/articles/{self}"));
+        url
+    }
+}
+
 impl fmt::Display for ArticleId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -551,11 +559,9 @@ struct ArticleContent<'a> {
 pub async fn article_get(
     token: &DevCenterToken,
     id: ArticleId,
-    host: Option<&Url>,
+    host: Option<Url>,
 ) -> Result<ArticleRead, DevCenterError> {
-    let host = host.unwrap_or(&DEVCENTER_HOST);
-    let mut url = host.clone();
-    url.set_path(&format!("/api/v1/private/articles/{id}"));
+    let url = id.url(host);
 
     with_retries_if(DevCenterError::is_retryable, || async {
         let response = send(token, client().get(url.clone())).await?;
@@ -1614,7 +1620,7 @@ mod test {
             )
         });
 
-        let article = article_get(&token(), ArticleId(698), Some(&addr))
+        let article = article_get(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap();
 
@@ -1639,7 +1645,7 @@ mod test {
     async fn article_get_maps_404_to_unexpected() {
         let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
 
-        let error = article_get(&token(), ArticleId(1), Some(&addr))
+        let error = article_get(&token(), ArticleId(1), Some(addr))
             .await
             .unwrap_err();
 
@@ -1660,7 +1666,7 @@ mod test {
         let (addr, requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = article_get(&token(), ArticleId(698), Some(&addr))
+        let error = article_get(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap_err();
 
@@ -1680,7 +1686,7 @@ mod test {
             }
         });
 
-        let article = article_get(&token(), ArticleId(698), Some(&addr))
+        let article = article_get(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap();
 
@@ -1693,7 +1699,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (200, r#"{"id":698,"title":"T"}"#.to_string()));
 
-        let error = article_get(&token(), ArticleId(698), Some(&addr))
+        let error = article_get(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap_err();
 
