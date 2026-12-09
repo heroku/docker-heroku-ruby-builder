@@ -448,7 +448,8 @@ pub async fn create_and_report(
 /// The public Dev Center URL for the changelog entry with `id`, e.g.
 /// `https://devcenter.heroku.com/changelog-items/3820`. A draft's URL only
 /// renders for a logged-in Dev Center admin until the entry is published.
-fn changelog_item_url(host: &Url, id: u64) -> Url {
+fn changelog_item_url(id: u64, host: Option<&Url>) -> Url {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
     url.set_path(&format!("/changelog-items/{id}"));
     url
@@ -459,7 +460,7 @@ fn changelog_summary(outcome: &CreateOutcome, host: &Url) -> String {
     let line = match outcome {
         CreateOutcome::Created(created) => {
             let item_title = created.title.trim();
-            let url = changelog_item_url(host, created.id);
+            let url = changelog_item_url(created.id, Some(host));
             if created.is_published() {
                 format!("📣 Published: {item_title} {url}")
             } else {
@@ -467,7 +468,7 @@ fn changelog_summary(outcome: &CreateOutcome, host: &Url) -> String {
             }
         }
         CreateOutcome::AlreadyPublished(existing) => {
-            let url = changelog_item_url(host, existing.id);
+            let url = changelog_item_url(existing.id, Some(host));
             let title = existing.title.trim();
             format!("✅ Already published — no new entry created: {title} {url}")
         }
@@ -1594,7 +1595,7 @@ mod test {
     #[test]
     fn changelog_item_url_points_at_the_item_path() {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let url = changelog_item_url(&host, 3820);
+        let url = changelog_item_url(3820, Some(&host));
         assert_eq!(
             url.as_str(),
             "https://devcenter.heroku.com/changelog-items/3820"
