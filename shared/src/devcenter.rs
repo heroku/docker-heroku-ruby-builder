@@ -17,6 +17,7 @@ use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retri
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use reqwest::{StatusCode, Url};
+use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::io::Write;
 use std::path::Path;
@@ -43,9 +44,12 @@ pub struct DevCenterToken(String);
 /// Error returned when constructing a [`DevCenterToken`] from invalid input.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum TokenError {
-    /// The provided value was empty (or only whitespace).
-    #[error("Dev Center token cannot be empty")]
+    #[error("HEROKU_DEVCENTER_API_TOKEN cannot be empty")]
     CannotBeEmpty,
+    #[error("HEROKU_DEVCENTER_API_TOKEN is not set")]
+    NotSet,
+    #[error("HEROKU_DEVCENTER_API_TOKEN is not valid UTF-8")]
+    NotValidUtf8,
 }
 
 impl DevCenterToken {
@@ -415,6 +419,21 @@ fn token_from_env(
     Ok(DevCenterToken::try_from(value.as_str())?)
 }
 
+/// Extracts `HEROKU_DEVCENTER_API_TOKEN` from the injected environment
+pub fn extract_token(
+    values: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<DevCenterToken, TokenError> {
+    if let Some(value) = values
+        .into_iter()
+        .find_map(|(key, value)| (key == "HEROKU_DEVCENTER_API_TOKEN").then_some(value))
+    {
+        let value = value.into_string().map_err(|_| TokenError::NotValidUtf8)?;
+        Ok(DevCenterToken::try_from(value.as_str())?)
+    } else {
+        Err(TokenError::NotSet)
+    }
+}
+
 /// Create `item` against [`DEVCENTER_HOST`] using the token from the
 /// `HEROKU_DEVCENTER_API_TOKEN` environment variable, reporting the outcome.
 ///
@@ -434,7 +453,7 @@ pub async fn create_and_report(
     item: &NewChangelogItem,
     summary_path: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let token = token_from_env(std::env::var_os("HEROKU_DEVCENTER_API_TOKEN"))?;
+    let token = extract_token(std::env::vars_os())?;
     let outcome = create_changelog_item(&token, item, None).await?;
 
     if let Err(error) = write_changelog_summary(summary_path, &outcome, None) {
@@ -788,55 +807,46 @@ mod test {
         ));
     }
 
-    #[test]
-    fn token_from_env_errors_when_unset() {
-        let error = token_from_env(None).unwrap_err();
-        assert!(error.to_string().contains("is not set"));
+    fn token_env(value: impl Into<OsString>) -> Vec<(OsString, OsString)> {
+        vec![
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("HEROKU_DEVCENTER_API_TOKEN"), value.into()),
+        ]
     }
 
     #[test]
-    fn token_from_env_rejects_empty_or_whitespace() {
+    fn extract_token_errors_when_unset() {
+        let env = vec![(OsString::from("PATH"), OsString::from("/usr/bin"))];
+        assert_eq!(extract_token(env).unwrap_err(), TokenError::NotSet);
+    }
+
+    #[test]
+    fn extract_token_rejects_empty_or_whitespace() {
         for value in ["", "   "] {
-            let error = token_from_env(Some(std::ffi::OsString::from(value))).unwrap_err();
-            assert!(
-                error.to_string().contains("cannot be empty"),
-                "value {value:?} produced: {error}"
+            assert_eq!(
+                extract_token(token_env(value)).unwrap_err(),
+                TokenError::CannotBeEmpty,
+                "value {value:?}"
             );
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn token_from_env_errors_on_non_utf8() {
+    fn extract_token_errors_on_non_utf8() {
         use std::os::unix::ffi::OsStringExt;
 
-        let value = std::ffi::OsString::from_vec(vec![0xff, 0xff]);
-        let error = token_from_env(Some(value)).unwrap_err();
-        assert!(error.to_string().contains("not valid UTF-8"));
+        let value = OsString::from_vec(vec![0xff, 0xff]);
+        assert_eq!(
+            extract_token(token_env(value)).unwrap_err(),
+            TokenError::NotValidUtf8
+        );
     }
 
     #[test]
-    fn token_from_env_accepts_a_valid_value() {
-        let token = token_from_env(Some(std::ffi::OsString::from("secret-token"))).unwrap();
+    fn extract_token_accepts_a_valid_value() {
+        let token = extract_token(token_env("secret-token")).unwrap();
         assert_eq!(token.as_str(), "secret-token");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn token_from_env_failure_modes_are_distinguishable() {
-        use std::os::unix::ffi::OsStringExt;
-
-        let unset = token_from_env(None).unwrap_err().to_string();
-        let empty = token_from_env(Some(std::ffi::OsString::from("   ")))
-            .unwrap_err()
-            .to_string();
-        let non_utf8 = token_from_env(Some(std::ffi::OsString::from_vec(vec![0xff, 0xff])))
-            .unwrap_err()
-            .to_string();
-
-        assert_ne!(unset, empty);
-        assert_ne!(unset, non_utf8);
-        assert_ne!(empty, non_utf8);
     }
 
     #[test]
