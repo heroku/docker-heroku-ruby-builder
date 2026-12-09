@@ -121,6 +121,20 @@ async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
     todo!()
 }
 
+/// before/after contents of a generated tag with given name, includes the matched tag
+fn split_generated<'a>(contents: &'a str, name: &str) -> Result<(&'a str, &'a str), BoxError> {
+    let begin = &format!("<!-- BEGIN GENERATED {name} -->");
+    let end = &format!("<!-- END GENERATED {name} -->");
+    let start = contents.find(begin).ok_or(format!(
+        "Article is missing `{begin}`. Contents:\n\n{contents}"
+    ))? + begin.len();
+    let stop = start
+        + contents[start..].find(end).ok_or(format!(
+            "Article is missing `{end}` after `{begin}`. Contents:\n\n{contents}",
+        ))?;
+    Ok((&contents[..start], &contents[stop..]))
+}
+
 async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
@@ -161,6 +175,32 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    #[test]
+    fn split_generated_keeps_markers() {
+        let contents = "a<!-- BEGIN GENERATED x -->in the middle<!-- END GENERATED x -->b";
+        assert_eq!(
+            split_generated(contents, "x").unwrap(),
+            ("a<!-- BEGIN GENERATED x -->", "<!-- END GENERATED x -->b")
+        );
+    }
+
+    #[test]
+    fn split_generated_errors_without_begin() {
+        let contents = "a<!-- END GENERATED x -->b";
+        assert_eq!(
+            split_generated(contents, "x").unwrap_err().to_string(),
+            "Article is missing `<!-- BEGIN GENERATED x -->`. Contents:\n\na<!-- END GENERATED x -->b"
+        );
+    }
+
+    #[test]
+    fn split_generated_errors_without_end_after_begin() {
+        let contents = "<!-- END GENERATED x -->a<!-- BEGIN GENERATED x -->b";
+        assert_eq!(
+            split_generated(contents, "x").unwrap_err().to_string(),
+            "Article is missing `<!-- END GENERATED x -->` after `<!-- BEGIN GENERATED x -->`. Contents:\n\n<!-- END GENERATED x -->a<!-- BEGIN GENERATED x -->b"
+        );
+    }
 
     #[test]
     fn get_help() {
