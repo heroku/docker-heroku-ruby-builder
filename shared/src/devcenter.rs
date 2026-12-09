@@ -505,10 +505,11 @@ fn write_changelog_summary(
 ///
 /// Returns [`DevCenterError`] on transport failure or a non-2xx response.
 async fn find_changelog_items_by_title(
-    host: &Url,
     token: &DevCenterToken,
     title: &str,
+    host: Option<&Url>,
 ) -> Result<Vec<ExistingChangelogItem>, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut items = Vec::new();
     let mut page = 1;
 
@@ -549,7 +550,7 @@ async fn publish_guarding_duplicates_since(
 
         // Fails closed: the `?` means a scan error returns without POSTing, so a
         // failed scan can never let a duplicate publish through.
-        let candidates = find_changelog_items_by_title(host, token, &item.title).await?;
+        let candidates = find_changelog_items_by_title(token, &item.title, Some(host)).await?;
 
         let mut preexisting = None;
         for candidate in candidates {
@@ -1011,7 +1012,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&addr, &token(), "A")
+        let items = find_changelog_items_by_title(&token(), "A", Some(&addr))
             .await
             .unwrap();
 
@@ -1057,7 +1058,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&addr, &token(), "Ruby 3.4.1")
+        let items = find_changelog_items_by_title(&token(), "Ruby 3.4.1", Some(&addr))
             .await
             .unwrap();
 
@@ -1080,7 +1081,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = find_changelog_items_by_title(&addr, &token(), "anything")
+        let error = find_changelog_items_by_title(&token(), "anything", Some(&addr))
             .await
             .unwrap_err();
 
