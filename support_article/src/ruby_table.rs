@@ -1,15 +1,10 @@
 //! One row per Ruby `MAJOR.MINOR` line, newest first, with the newest release available on each base image.
 
-use crate::{CheckError, join_all};
 use minijinja::{Value, context};
 use shared::ruby_lang::BranchStatus;
-use shared::s3::{s3_presence, s3_url};
-use shared::{BaseImage, BuildTarget, MajorMinor, RubyDownloadVersion, output_ruby_tar_path};
+use shared::{BaseImage, BuildTarget, MajorMinor, RubyDownloadVersion};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use tokio::task::JoinSet;
-use url::Url;
 
 /// Upstream maintenance status of a Ruby line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,48 +36,37 @@ pub struct RubyTable {
     pub example: RubyDownloadVersion,
 }
 
-/// An empty table means an upstream source or S3 lookup is broken, so it is not published.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("no Ruby release at or above {floor} is available on any base image")]
 pub struct EmptyTable {
     pub floor: MajorMinor,
 }
 
-/// Where `version` lives on S3 for `target`.
-///
-/// `heroku-22` is checked at its legacy path without an architecture directory. Older `heroku-22` builds exist only
-/// there.
-fn tar_url(version: &RubyDownloadVersion, target: &BuildTarget) -> Url {
-    let base_image = &target.base_image;
-    let arch_dir = (!base_image.has_legacy_path()).then_some(&target.arch);
-    s3_url(&output_ruby_tar_path(
-        Path::new(""),
-        version,
-        base_image,
-        arch_dir,
-    ))
-}
-
-/// Checks S3 for every stable release at or above `floor`.
-pub async fn builds(
-    releases: &[RubyDownloadVersion],
+pub fn builds(
+    versions: BTreeSet<(RubyDownloadVersion, BuildTarget)>,
     floor: MajorMinor,
-) -> Result<Vec<RubyBuild>, CheckError> {
-    let mut set = JoinSet::new();
-    for version in releases
-        .iter()
-        .filter(|version| version.is_prerelease().is_none() && MajorMinor::from(*version) >= floor)
-        .cloned()
-    {
-        set.spawn(async move {
-            let presence = s3_presence(|target| tar_url(&version, target)).await?;
-            Ok(RubyBuild {
-                version,
-                base_images: presence.complete_base_images().into_iter().collect(),
-            })
-        });
-    }
-    join_all(set).await
+) -> Vec<RubyBuild> {
+    let versions = versions
+        .into_iter()
+        .filter(|(version, _)| MajorMinor::from(version) >= floor)
+        .fold(
+            BTreeMap::<RubyDownloadVersion, BTreeSet<BaseImage>>::new(),
+            |mut versions, (version, target)| {
+                versions
+                    .entry(version)
+                    .or_default()
+                    .insert(target.base_image);
+                versions
+            },
+        );
+
+    versions
+        .into_iter()
+        .map(|(version, base_images)| RubyBuild {
+            version,
+            base_images,
+        })
+        .collect()
 }
 
 impl RubyTable {
@@ -191,7 +175,6 @@ impl RubyTable {
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use shared::build_matrix;
 
     fn branch(name: &str, status: BranchStatus) -> (MajorMinor, BranchStatus) {
         (name.parse().unwrap(), status)
@@ -229,28 +212,6 @@ mod tests {
                 format!("{} {:?}: {cells}", row.major_minor, row.lifecycle)
             })
             .collect()
-    }
-
-    #[test]
-    fn checks_heroku_22_at_the_legacy_path_and_other_base_images_per_arch() {
-        let paths = build_matrix()
-            .iter()
-            .map(|target| tar_url(&version("8.1.2"), target).path().to_string())
-            .collect::<Vec<_>>();
-
-        for expected in [
-            "/heroku-22/ruby-8.1.2.tgz",
-            "/heroku-24/amd64/ruby-8.1.2.tgz",
-            "/heroku-24/arm64/ruby-8.1.2.tgz",
-        ] {
-            assert!(paths.contains(&expected.to_string()), "{paths:?}");
-        }
-        assert!(
-            !paths
-                .iter()
-                .any(|path| path.starts_with("/heroku-22/amd64")),
-            "{paths:?}"
-        );
     }
 
     #[test]

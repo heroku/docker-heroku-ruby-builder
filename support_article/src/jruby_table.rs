@@ -1,13 +1,11 @@
 //! One row per JRuby `MAJOR.MINOR` line, newest first, with the newest release available on each base image.
 
 use crate::{CheckError, join_all};
-use jruby_executable::github_releases::s3_url_to_check;
 use jruby_executable::jruby_build_properties;
 use minijinja::{Value, context};
-use shared::JRubyVersion;
 use shared::github::GitHubToken;
-use shared::s3::s3_presence;
 use shared::{BaseImage, MajorMinor, RubyDownloadVersion};
+use shared::{BuildTarget, JRubyVersion};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
 use tokio::task::JoinSet;
@@ -47,41 +45,48 @@ pub struct JRubyTable {
     pub example: JRubyRelease,
 }
 
-/// An empty table means an upstream source or S3 lookup is broken, so it is not published.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("no JRuby release at or above {floor} is available on any base image")]
 pub struct EmptyTable {
     pub floor: MajorMinor,
 }
 
-/// Checks S3 for every release at or above `floor`.
 pub async fn builds(
-    releases: &[JRubyVersion],
+    versions: BTreeSet<(JRubyVersion, BuildTarget)>,
     floor: MajorMinor,
     gh_token: &GitHubToken,
 ) -> Result<Vec<JRubyBuild>, CheckError> {
     let mut set = JoinSet::new();
-    for version in releases
-        .iter()
-        .filter(|version| MajorMinor::from(*version) >= floor)
-        .cloned()
-    {
+    let versions = versions
+        .into_iter()
+        .filter(|(version, _)| MajorMinor::from(version) >= floor)
+        .fold(
+            BTreeMap::<JRubyVersion, BTreeSet<BaseImage>>::new(),
+            |mut versions, (version, target)| {
+                versions
+                    .entry(version)
+                    .or_default()
+                    .insert(target.base_image);
+                versions
+            },
+        );
+
+    for (version, base_images) in versions {
         let gh_token = gh_token.clone();
         set.spawn(async move {
             let ruby_compat = jruby_build_properties(&version, &gh_token)
                 .await?
                 .ruby_stdlib_version()?;
-            let presence =
-                s3_presence(|target| s3_url_to_check(&version, &ruby_compat, target)).await?;
             Ok(JRubyBuild {
                 release: JRubyRelease {
                     version,
                     ruby_compat,
                 },
-                base_images: presence.complete_base_images().into_iter().collect(),
+                base_images,
             })
         });
     }
+
     join_all(set).await
 }
 

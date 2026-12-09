@@ -1775,6 +1775,7 @@ version = "0.0.0"
 dependencies = [
  "bullet_stream",
  "clap",
+ "fs-err",
  "indoc",
  "insta",
  "jruby_executable",
@@ -1783,7 +1784,6 @@ dependencies = [
  "shared",
  "thiserror",
  "tokio",
- "url",
 ]
 
 [[package]]

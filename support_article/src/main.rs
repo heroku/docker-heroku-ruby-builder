@@ -6,14 +6,15 @@
 
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
+use fs_err as fs;
 use indoc::formatdoc;
-use jruby_executable::github_releases;
-use shared::MajorMinor;
 use shared::github::{self, GitHubTokenArg};
-use shared::maybe_err::ResultVec;
-use shared::ruby_lang::{BRANCHES_URL, RELEASES_URL, ruby_lang_branches, ruby_lang_versions};
+use shared::inventory::{RubyInventory, version_target};
+use shared::ruby_lang::{BRANCHES_URL, ruby_lang_branches};
+use shared::{BuildTarget, JRubyVersion, MajorMinor, RubyDownloadVersion};
+use std::collections::BTreeSet;
 use std::error::Error;
-use std::fmt::Display;
+use std::path::PathBuf;
 use support_article::jruby_table::{self, JRubyTable};
 use support_article::ruby_table::{self, RubyTable};
 
@@ -47,6 +48,14 @@ struct TableArgs {
     /// Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`.
     #[arg(long)]
     minimum_jruby_major_minor: MajorMinor,
+
+    /// Path to the ruby inventory.
+    #[arg(long, default_value = "ruby_inventory.toml")]
+    ruby_inventory: PathBuf,
+
+    /// Path to the jruby inventory.
+    #[arg(long, default_value = "jruby_inventory.toml")]
+    jruby_inventory: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -55,43 +64,13 @@ struct PrintArgs {
     tables: TableArgs,
 }
 
-/// Every value, or one error listing every failure.
-fn all_ok<T, E: Display>(results: ResultVec<T, E>, what: &str) -> Result<Vec<T>, String> {
-    let mut errors: Vec<E> = Vec::new();
-    let values = results.unwrap_drain_errs(&mut errors);
-    if errors.is_empty() {
-        Ok(values)
-    } else {
-        Err(format!(
-            "Failed reading {what}:\n{}",
-            errors
-                .iter()
-                .map(|error| format!("- {error}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ))
-    }
-}
-
 struct Tables {
     ruby: RubyTable,
     jruby: JRubyTable,
 }
 
-/// Builds the tables from upstream release data and S3.
-///
-/// Requests are retried. One that still fails stops the run.
 async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     let gh_token = &args.github.token;
-    print::bullet(format!("Fetching {}", *RELEASES_URL));
-    let releases = all_ok(
-        ruby_lang_versions(
-            github::get_raw_with_retry(&RELEASES_URL, gh_token)
-                .await?
-                .body,
-        ),
-        "Ruby releases",
-    )?;
     print::bullet(format!("Fetching {}", *BRANCHES_URL));
     let branches = ruby_lang_branches(
         github::get_raw_with_retry(&BRANCHES_URL, gh_token)
@@ -99,22 +78,27 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
             .body,
     )?;
 
-    print::bullet("Checking S3 for Ruby builds");
-    let ruby_builds = ruby_table::builds(&releases, args.minimum_ruby_major_minor).await?;
+    print::bullet("Reading Ruby inventory");
+    let inventory = fs::read_to_string(&args.ruby_inventory)?.parse::<RubyInventory>()?;
+    let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> =
+        version_target::<RubyDownloadVersion, _>(&inventory)
+            .map_err(|errors| errors.summary("Failed reading Ruby inventory versions"))?
+            .into_keys()
+            .collect();
+    let ruby_builds = ruby_table::builds(held, args.minimum_ruby_major_minor);
     let ruby = RubyTable::new(&branches, &ruby_builds, args.minimum_ruby_major_minor)?;
     for row in &ruby.rows {
         print::sub_bullet(format!("{} ({:?})", row.major_minor, row.lifecycle));
     }
 
-    print::bullet(format!("Fetching {}", *github_releases::RELEASES_URL));
-    let jruby_releases = all_ok(
-        github_releases::fetch_releases(gh_token).await,
-        "JRuby releases",
-    )?;
+    print::bullet("Reading JRuby inventory");
+    let inventory = fs::read_to_string(&args.jruby_inventory)?.parse::<RubyInventory>()?;
+    let held: BTreeSet<(JRubyVersion, BuildTarget)> = version_target::<JRubyVersion, _>(&inventory)
+        .map_err(|errors| errors.summary("Failed reading JRuby inventory versions"))?
+        .into_keys()
+        .collect();
 
-    print::bullet("Checking S3 for JRuby builds");
-    let jruby_builds =
-        jruby_table::builds(&jruby_releases, args.minimum_jruby_major_minor, gh_token).await?;
+    let jruby_builds = jruby_table::builds(held, args.minimum_jruby_major_minor, gh_token).await?;
     let jruby = JRubyTable::new(&jruby_builds, args.minimum_jruby_major_minor)?;
     for row in &jruby.rows {
         print::sub_bullet(row.major_minor.to_string());
@@ -162,19 +146,6 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
-    use pretty_assertions::assert_eq;
-
-    #[test]
-    fn all_ok_lists_every_failure() {
-        let results: ResultVec<u32, String> =
-            vec![Ok(1), Err("bad".to_string()), Err("worse".to_string())]
-                .into_iter()
-                .collect();
-        assert_eq!(
-            all_ok(results, "numbers"),
-            Err("Failed reading numbers:\n- bad\n- worse".to_string())
-        );
-    }
 
     #[test]
     fn get_help() {
@@ -197,7 +168,7 @@ mod tests {
         insta::assert_snapshot!(shared::help(Cli::command(), &["print"]), @r"
         Print the generated table HTML
 
-        Usage: support_article print --gh-token <TOKEN> --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR> --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
+        Usage: support_article print [OPTIONS] --gh-token <TOKEN> --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR> --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
 
         Options:
               --gh-token <TOKEN>
@@ -206,6 +177,10 @@ mod tests {
                   Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1`
               --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
                   Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`
+              --ruby-inventory <RUBY_INVENTORY>
+                  Path to the ruby inventory [default: ruby_inventory.toml]
+              --jruby-inventory <JRUBY_INVENTORY>
+                  Path to the jruby inventory [default: jruby_inventory.toml]
           -h, --help
                   Print help
         ");

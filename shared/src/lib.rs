@@ -57,7 +57,7 @@ pub mod inventory;
 pub mod jruby_version;
 mod major_minor;
 pub mod maybe_err;
-mod non_empty;
+pub mod non_empty;
 pub mod ruby_lang;
 pub mod s3;
 
