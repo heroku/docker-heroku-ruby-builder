@@ -8,10 +8,11 @@ use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use fs_err as fs;
 use indoc::formatdoc;
+use shared::devcenter::ArticleId;
 use shared::github::{self, GitHubTokenArg};
 use shared::inventory::{RubyInventory, version_target};
 use shared::ruby_lang::{BRANCHES_URL, ruby_lang_branches};
-use shared::{BuildTarget, JRubyVersion, MajorMinor, RubyDownloadVersion};
+use shared::{BuildTarget, JRubyVersion, MajorMinor, RubyDownloadVersion, devcenter};
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::PathBuf;
@@ -116,6 +117,10 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     Ok(Tables { ruby, jruby })
 }
 
+async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
+    todo!()
+}
+
 async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
@@ -138,7 +143,7 @@ async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
 async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Devcenter(_args) => todo!(),
+        Command::Devcenter(args) => devcenter_call(args).await,
         Command::Print(args) => print_call(args).await,
     };
 
