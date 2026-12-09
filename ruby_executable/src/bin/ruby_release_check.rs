@@ -15,7 +15,7 @@ struct Args {
     github: GitHubTokenArg,
 
     /// Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be checked.
-    #[arg(long = "minimum-version", default_value = shared::MIN_RUBY_VERSION)]
+    #[arg(long = "minimum-version", default_value_t = shared::MIN_RUBY_VERSION.clone())]
     minimum_version: RubyDownloadVersion,
 
     /// Path to write JSON output file containing versions that need builds

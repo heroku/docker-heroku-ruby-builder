@@ -8,8 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub const MIN_RUBY_VERSION: &str = "3.2.1";
-pub const MIN_JRUBY_VERSION: &str = "9.4.7.0";
+pub static MIN_RUBY_VERSION: std::sync::LazyLock<RubyDownloadVersion> =
+    std::sync::LazyLock::new(|| {
+        RubyDownloadVersion::new("3.2.1").expect("internal literal should be a valid Ruby version")
+    });
+pub static MIN_JRUBY_VERSION: std::sync::LazyLock<JRubyVersion> = std::sync::LazyLock::new(|| {
+    JRubyVersion::parse("9.4.7.0").expect("internal literal should be a valid JRuby version")
+});
 
 pub const MAX_RETRY_ATTEMPTS: u8 = 3;
 #[cfg(not(test))]
@@ -398,8 +403,8 @@ mod test {
 
     #[test]
     fn minimum_versions_parse() {
-        RubyDownloadVersion::new(MIN_RUBY_VERSION).unwrap();
-        JRubyVersion::parse(MIN_JRUBY_VERSION).unwrap();
+        assert_eq!(MIN_RUBY_VERSION.to_string(), "3.2.1");
+        assert_eq!(MIN_JRUBY_VERSION.to_string(), "9.4.7.0");
     }
 
     #[test]
