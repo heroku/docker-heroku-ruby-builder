@@ -19,8 +19,6 @@ use clap::ValueEnum;
 use reqwest::{StatusCode, Url};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
-use std::io::Write;
-use std::path::Path;
 use std::time::Duration;
 
 /// Production Dev Center base URL, parsed once and shared by callers of
@@ -407,18 +405,6 @@ pub async fn create_changelog_item(
     }
 }
 
-/// Parse `HEROKU_DEVCENTER_API_TOKEN`'s raw value, distinguishing unset,
-/// non-UTF-8, and empty/whitespace-only values in the error message.
-fn token_from_env(
-    value: Option<std::ffi::OsString>,
-) -> Result<DevCenterToken, Box<dyn std::error::Error>> {
-    let value = value.ok_or_else(|| String::from("HEROKU_DEVCENTER_API_TOKEN is not set"))?;
-    let value = value
-        .into_string()
-        .map_err(|_| String::from("HEROKU_DEVCENTER_API_TOKEN is not valid UTF-8"))?;
-    Ok(DevCenterToken::try_from(value.as_str())?)
-}
-
 /// Extracts `HEROKU_DEVCENTER_API_TOKEN` from the injected environment
 pub fn extract_token(
     values: impl IntoIterator<Item = (OsString, OsString)>,
@@ -434,36 +420,6 @@ pub fn extract_token(
     }
 }
 
-/// Create `item` against [`DEVCENTER_HOST`] using the token from the
-/// `HEROKU_DEVCENTER_API_TOKEN` environment variable, reporting the outcome.
-///
-/// A newly created entry is printed to stdout as success. An existing published
-/// entry with the same title is also success: publishing is idempotent, so a
-/// re-run that finds its earlier changelog leaves it untouched rather than failing.
-///
-/// When `summary_path` is `Some`, a Markdown summary linking to the entry is also
-/// appended there (typically a build's `$GITHUB_STEP_SUMMARY`). Failing to write
-/// it is logged but does not fail the command, since the entry already exists.
-///
-/// # Errors
-///
-/// Returns an error when `HEROKU_DEVCENTER_API_TOKEN` is unset, when its value
-/// is not a usable token, or when the Dev Center API call fails.
-pub async fn create_and_report(
-    item: &NewChangelogItem,
-    summary_path: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let token = extract_token(std::env::vars_os())?;
-    let outcome = create_changelog_item(&token, item, None).await?;
-
-    if let Err(error) = write_changelog_summary(summary_path, &outcome, None) {
-        eprintln!("Warning: failed to write changelog summary: {error}");
-    }
-
-    println!("{outcome}");
-    Ok(())
-}
-
 /// The public Dev Center URL for the changelog entry with `id`, e.g.
 /// `https://devcenter.heroku.com/changelog-items/3820`. A draft's URL only
 /// renders for a logged-in Dev Center admin until the entry is published.
@@ -475,7 +431,7 @@ fn changelog_item_url(id: u64, host: Option<&Url>) -> Url {
 }
 
 /// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`
-fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
+pub fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
     let line = match outcome {
         CreateOutcome::Created(created) => {
             let item_title = created.title.trim();
@@ -493,24 +449,6 @@ fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
         }
     };
     format!("### Dev Center changelog\n\n{line}\n")
-}
-
-/// Append the [`changelog_summary`] for `outcome` to the file at `path` (creating
-/// it if absent), or do nothing when `path` is `None` so callers can forward an
-/// optional `--summary-file` argument directly. Intended for a build's
-/// `$GITHUB_STEP_SUMMARY`.
-fn write_changelog_summary(
-    path: Option<&Path>,
-    outcome: &CreateOutcome,
-    host: Option<&Url>,
-) -> std::io::Result<()> {
-    let Some(path) = path else { return Ok(()) };
-    let markdown = changelog_summary(outcome, host);
-    fs_err::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(markdown.as_bytes()))
 }
 
 /// Fetch existing changelog entries whose title contains `title`, newest first.
@@ -1679,40 +1617,6 @@ mod test {
             ),
             "summary should use the existing entry's trimmed title: {summary}"
         );
-    }
-
-    #[test]
-    fn write_changelog_summary_creates_and_appends_to_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("step-summary.md");
-        let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let outcome = CreateOutcome::Created(CreatedChangelogItem {
-            id: 3820,
-            title: "Ruby version 3.4.1 is now available".to_string(),
-            published_at: Some(at("2026-09-21T00:00:00Z")),
-        });
-
-        write_changelog_summary(Some(&path), &outcome, Some(&host)).unwrap();
-
-        let contents = fs_err::read_to_string(&path).unwrap();
-        assert!(
-            contents.contains(
-                "📣 Published: Ruby version 3.4.1 is now available https://devcenter.heroku.com/changelog-items/3820"
-            ),
-            "contents: {contents}"
-        );
-    }
-
-    #[test]
-    fn write_changelog_summary_none_is_a_noop() {
-        let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let outcome = CreateOutcome::Created(CreatedChangelogItem {
-            id: 1,
-            title: "Ruby version 3.4.1 is now available".to_string(),
-            published_at: None,
-        });
-
-        write_changelog_summary(None, &outcome, Some(&host)).unwrap();
     }
 
     #[test]
