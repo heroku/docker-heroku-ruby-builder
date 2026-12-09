@@ -543,13 +543,11 @@ pub struct ArticleUpdate {
     url: Url,
 }
 
-#[expect(dead_code, reason = "used by article_update once implemented")]
 #[derive(serde::Serialize)]
 struct UpdateArticleRequest<'a> {
     article: ArticleContent<'a>,
 }
 
-#[expect(dead_code, reason = "used by article_update once implemented")]
 #[derive(serde::Serialize)]
 struct ArticleContent<'a> {
     content: &'a str,
@@ -581,11 +579,23 @@ pub async fn article_update(
     token: &DevCenterToken,
     id: ArticleId,
     content: &str,
-    host: Option<&Url>,
+    host: Option<Url>,
 ) -> Result<ArticleUpdate, DevCenterError> {
-    let host = host.unwrap_or(&DEVCENTER_HOST);
-    let _ = (token, id, content, host);
-    todo!()
+    let url = id.url(host);
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().put(url.clone()).json(&body)).await?;
+
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<ArticleUpdate>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1695,14 +1705,119 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn article_get_rejects_a_response_without_content() {
-        let (addr, _requests) =
-            spawn_router(|_method, _url| (200, r#"{"id":698,"title":"T"}"#.to_string()));
+    async fn article_update_puts_only_content_and_parses_the_url() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"title":"Heroku Ruby Support","status":"published","url":"https://devcenter.heroku.com/articles/ruby-support-reference","owner_email":"owner@example.com"}"#
+                    .to_string(),
+            )
+        });
 
-        let error = article_get(&token(), ArticleId(698), Some(addr))
+        let updated = article_update(
+            &token(),
+            ArticleId(698),
+            "Supported\r\n\r\nRuby 3.4",
+            Some(addr),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            updated.url.as_str(),
+            "https://devcenter.heroku.com/articles/ruby-support-reference"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.url, "/api/v1/private/articles/698");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_422_to_unexpected_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
             .await
             .unwrap_err();
 
-        assert!(matches!(error, DevCenterError::Transport(_)));
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response.body().contains("can't be blank"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_413_to_unexpected() {
+        let (addr, _requests) = spawn_router(|_method, _url| (413, String::new()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_401_to_access_denied_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, DevCenterError::AccessDenied));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_retries_a_rate_limit_then_succeeds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (429, r#"{"error":"Rate limit exceeded"}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"url":"https://devcenter.heroku.com/articles/ruby-support-reference"}"#
+                        .to_string(),
+                )
+            }
+        });
+
+        article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let requests = requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.body == requests[0].body),
+            "a retry must resend the same content"
+        );
     }
 }
