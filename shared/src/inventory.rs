@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sha2::digest::Output;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
 use std::io::Read;
 use std::ops::Deref;
@@ -226,13 +226,6 @@ impl RubyInventory {
             }
         }
         Ok(Self(map))
-    }
-
-    pub fn version_targets(&self) -> BTreeSet<(GemVersion, BuildTarget)> {
-        self.0
-            .keys()
-            .map(|x| (x.version.clone(), x.target.clone()))
-            .collect()
     }
 
     pub fn artifacts(&self) -> impl ExactSizeIterator<Item = &RubyArtifact> {

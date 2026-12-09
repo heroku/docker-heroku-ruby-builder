@@ -2,9 +2,8 @@
 
 use serde::Deserialize;
 use shared::github::{self, GitHubToken};
-use shared::jruby_version::JRubyKeys;
 use shared::maybe_err::ResultVec;
-use shared::{BuildTarget, RubyDownloadVersion, parse_url};
+use shared::parse_url;
 use shared::{JRubyVersion, WinnowParseError};
 use std::future::Future;
 use url::Url;
@@ -105,15 +104,6 @@ pub enum GithubReleaseError {
     CannotParseJrubyVersion(#[from] WinnowParseError),
 }
 
-/// The S3 URL where the prebuilt binary for `version` would live on `target`
-pub fn s3_url_to_check(
-    version: &JRubyVersion,
-    ruby_stdlib_version: &RubyDownloadVersion,
-    target: &BuildTarget,
-) -> Url {
-    JRubyKeys::new(version, ruby_stdlib_version, &target.base_image).primary_url()
-}
-
 /// List every non-prerelease JRuby version from the GitHub releases API.
 ///
 /// Partial results are kept: versions from pages fetched before a failure are returned alongside the error.
@@ -136,33 +126,6 @@ pub async fn fetch_releases(gh_token: &GitHubToken) -> ResultVec<JRubyVersion, R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::build_matrix;
-
-    #[test]
-    fn test_s3_url_to_check() {
-        let version = JRubyVersion::parse("9.4.7.0").unwrap();
-        let urls = build_matrix()
-            .iter()
-            .map(|target| {
-                s3_url_to_check(
-                    &version,
-                    &RubyDownloadVersion::new("3.1.4").unwrap(),
-                    target,
-                )
-                .to_string()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            urls,
-            [
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-22/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-24/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
-                "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-3.1.4-jruby-9.4.7.0.tgz",
-            ]
-        );
-    }
 
     #[tokio::test]
     async fn paginate_strips_leading_v_from_tag() {

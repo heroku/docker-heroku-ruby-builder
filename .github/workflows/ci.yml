@@ -160,9 +160,15 @@ jobs:
             --artifact-dir ./output
       - name: Verify output paths
         run: |
+          if [ "${{matrix.base_image}}" = "heroku-26" ]; then
+            test -f \
+               ./output/jruby/jruby-${{matrix.version}}.tgz
+            ls ./output/jruby/jruby-${{matrix.version}}-???????.tgz
+          else
+            test ! -e ./output/jruby
+          fi
           test -f \
              ./output/${{matrix.base_image}}/ruby-*-jruby-${{matrix.version}}.tgz
-          ls ./output/${{matrix.base_image}}/ruby-*-jruby-${{matrix.version}}-???????.tgz
           test -f \
              ./output/${{matrix.base_image}}/amd64/ruby-*-jruby-${{matrix.version}}.tgz
           test -f \
@@ -249,7 +255,8 @@ jobs:
           set -euo pipefail
           LOGFILE=$(mktemp)
           METAFILE=$(mktemp)
-          mkdir -p ./output/heroku-22/amd64 ./output/heroku-22/arm64
+          mkdir -p ./output/jruby ./output/heroku-22/amd64 ./output/heroku-22/arm64
+          touch "./output/jruby/jruby-9.4.7.0.tgz"
           touch "./output/heroku-22/ruby-3.1.4-jruby-9.4.7.0.tgz"
           touch "./output/heroku-22/amd64/ruby-3.1.4-jruby-9.4.7.0.tgz"
           touch "./output/heroku-22/arm64/ruby-3.1.4-jruby-9.4.7.0.tgz"
