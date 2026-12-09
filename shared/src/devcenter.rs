@@ -185,7 +185,7 @@ impl Display for CreateOutcome {
     }
 }
 
-/// Errors that can occur while creating or listing changelog items.
+/// Dev Center API errors.
 #[derive(Debug, thiserror::Error)]
 pub enum DevCenterError {
     #[error("Failed to reach Dev Center: {0}")]
@@ -505,6 +505,71 @@ async fn changelog_item_post_no_retry(
         .json::<CreatedChangelogItem>()
         .await
         .map_err(DevCenterError::Transport)
+}
+
+/// A Dev Center article's numeric id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ArticleId(pub u64);
+
+impl fmt::Display for ArticleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Article retrieved from Dev Center
+///
+/// Unknown fields in the response are ignored.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ArticleRead {
+    /// Markdown body.
+    content: String,
+}
+
+/// Article returned after successful update
+///
+/// Unknown fields in the response are ignored.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ArticleUpdate {
+    url: Url,
+}
+
+#[expect(dead_code, reason = "used by article_update once implemented")]
+#[derive(serde::Serialize)]
+struct UpdateArticleRequest<'a> {
+    article: ArticleContent<'a>,
+}
+
+#[expect(dead_code, reason = "used by article_update once implemented")]
+#[derive(serde::Serialize)]
+struct ArticleContent<'a> {
+    content: &'a str,
+}
+
+/// Fetch the article with `id`
+pub async fn article_get(
+    token: &DevCenterToken,
+    id: ArticleId,
+    host: Option<&Url>,
+) -> Result<ArticleRead, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
+    let _ = (token, id, host);
+    todo!()
+}
+
+/// Replace the Article's contents
+///
+/// Replace the contents of an article with the provided `content` markdown.
+pub async fn article_update(
+    token: &DevCenterToken,
+    id: ArticleId,
+    content: &str,
+    host: Option<&Url>,
+) -> Result<ArticleUpdate, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
+    let _ = (token, id, content, host);
+    todo!()
 }
 
 #[cfg(test)]
