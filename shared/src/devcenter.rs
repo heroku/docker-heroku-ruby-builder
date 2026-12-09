@@ -527,7 +527,7 @@ pub struct ArticleRead {
     content: String,
 }
 
-/// Article returned after successful update
+/// Article after successful update
 ///
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -554,8 +554,18 @@ pub async fn article_get(
     host: Option<&Url>,
 ) -> Result<ArticleRead, DevCenterError> {
     let host = host.unwrap_or(&DEVCENTER_HOST);
-    let _ = (token, id, host);
-    todo!()
+    let mut url = host.clone();
+    url.set_path(&format!("/api/v1/private/articles/{id}"));
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().get(url.clone())).await?;
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<ArticleRead>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
 }
 
 /// Replace the Article's contents
@@ -1592,5 +1602,101 @@ mod test {
         });
 
         assert_eq!(outcome.to_string(), "Created changelog item id=101 (draft)");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_fetches_by_id_and_parses_content() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":698,"title":"Heroku Ruby Support","status":"published","slug":"ruby-support-reference","content":"Supported\r\n\r\nRuby 3.4"}"#
+                    .to_string(),
+            )
+        });
+
+        let article = article_get(&token(), ArticleId(698), Some(&addr))
+            .await
+            .unwrap();
+
+        assert_eq!(article.content, "Supported\r\n\r\nRuby 3.4");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "/api/v1/private/articles/698");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_maps_404_to_unexpected() {
+        let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
+
+        let error = article_get(&token(), ArticleId(1), Some(&addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.url().path(), "/api/v1/private/articles/1");
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            1,
+            "a 404 must not be retried"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_maps_401_to_access_denied_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
+
+        let error = article_get(&token(), ArticleId(698), Some(&addr))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, DevCenterError::AccessDenied));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_retries_a_rate_limit_then_succeeds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, _requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (429, r#"{"error":"Rate limit exceeded"}"#.to_string())
+            } else {
+                (200, r#"{"id":698,"content":"body"}"#.to_string())
+            }
+        });
+
+        let article = article_get(&token(), ArticleId(698), Some(&addr))
+            .await
+            .unwrap();
+
+        assert_eq!(article.content, "body");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_rejects_a_response_without_content() {
+        let (addr, _requests) =
+            spawn_router(|_method, _url| (200, r#"{"id":698,"title":"T"}"#.to_string()));
+
+        let error = article_get(&token(), ArticleId(698), Some(&addr))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, DevCenterError::Transport(_)));
     }
 }
