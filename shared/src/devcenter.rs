@@ -456,11 +456,11 @@ fn changelog_item_url(id: u64, host: Option<&Url>) -> Url {
 }
 
 /// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`
-fn changelog_summary(outcome: &CreateOutcome, host: &Url) -> String {
+fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
     let line = match outcome {
         CreateOutcome::Created(created) => {
             let item_title = created.title.trim();
-            let url = changelog_item_url(created.id, Some(host));
+            let url = changelog_item_url(created.id, host);
             if created.is_published() {
                 format!("📣 Published: {item_title} {url}")
             } else {
@@ -468,7 +468,7 @@ fn changelog_summary(outcome: &CreateOutcome, host: &Url) -> String {
             }
         }
         CreateOutcome::AlreadyPublished(existing) => {
-            let url = changelog_item_url(existing.id, Some(host));
+            let url = changelog_item_url(existing.id, host);
             let title = existing.title.trim();
             format!("✅ Already published — no new entry created: {title} {url}")
         }
@@ -486,7 +486,7 @@ fn write_changelog_summary(
     host: &Url,
 ) -> std::io::Result<()> {
     let Some(path) = path else { return Ok(()) };
-    let markdown = changelog_summary(outcome, host);
+    let markdown = changelog_summary(outcome, Some(host));
     fs_err::OpenOptions::new()
         .append(true)
         .create(true)
@@ -1611,7 +1611,7 @@ mod test {
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(
             summary.contains(
@@ -1634,7 +1634,7 @@ mod test {
             published_at: None,
         });
 
-        let summary = changelog_summary(&outcome, &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(summary.contains("Drafted"), "summary: {summary}");
         assert!(
@@ -1660,7 +1660,7 @@ mod test {
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(summary.contains("Already published"), "summary: {summary}");
         assert!(
