@@ -87,18 +87,18 @@ pub struct NewChangelogItem {
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreatedChangelogItem {
     /// The new changelog item's id.
-    pub id: u64,
+    id: u64,
     /// The entry heading.
-    pub title: String,
+    title: String,
     /// Timestamp the item was published, or `None` when it was created as a draft.
     #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
+    published_at: Option<DateTime<Utc>>,
 }
 
 impl CreatedChangelogItem {
     /// Whether the created item was published (as opposed to left a draft).
     #[must_use]
-    pub fn is_published(&self) -> bool {
+    fn is_published(&self) -> bool {
         self.published_at.is_some()
     }
 }
@@ -108,14 +108,12 @@ impl CreatedChangelogItem {
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ExistingChangelogItem {
-    pub id: u64,
-    pub title: String,
-    /// The Markdown body.
-    pub content: String,
-    pub created_at: DateTime<Utc>,
+    id: u64,
+    title: String,
+    created_at: DateTime<Utc>,
     /// When the entry was published, or `None` while it is an unpublished draft.
     #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
+    published_at: Option<DateTime<Utc>>,
 }
 
 impl ExistingChangelogItem {
@@ -1485,7 +1483,6 @@ mod test {
         let outcome = CreateOutcome::AlreadyPublished(ExistingChangelogItem {
             id: 5,
             title: "  Ruby version 3.4.1 is now available\n".to_string(),
-            content: "body".to_string(),
             created_at: at("2026-09-20T00:00:00Z"),
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
@@ -1506,7 +1503,6 @@ mod test {
         let outcome = CreateOutcome::AlreadyPublished(ExistingChangelogItem {
             id: 5,
             title: "Ruby 3.4.1".to_string(),
-            content: "body".to_string(),
             created_at: at("2026-09-20T00:00:00Z"),
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
