@@ -513,9 +513,10 @@ async fn find_changelog_items_by_title(
     let mut page = 1;
 
     loop {
-        let ChangelogItemsPage { results, next_page } =
-            with_retries(|| list_changelog_items_page(host, token, title, page, MAX_PER_PAGE))
-                .await?;
+        let ChangelogItemsPage { results, next_page } = with_retries(|| {
+            list_changelog_items_page(token, title, page, MAX_PER_PAGE, Some(host))
+        })
+        .await?;
 
         items.extend(results);
 
@@ -594,12 +595,13 @@ async fn error_body(response: reqwest::Response) -> String {
 /// but the private API does not guarantee that order, so callers must not rely
 /// on it. [`find_changelog_items_by_title`] sorts defensively instead.
 async fn list_changelog_items_page(
-    host: &Url,
     token: &DevCenterToken,
     query: &str,
     page: u32,
     per_page: u32,
+    host: Option<&Url>,
 ) -> Result<ChangelogItemsPage, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
     url.set_path("/api/v1/private/changelog_items");
     url.query_pairs_mut()
