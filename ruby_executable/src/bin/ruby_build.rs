@@ -89,7 +89,7 @@ async fn ruby_build(args: &RubyArgs) -> Result<BuildStatus, Box<dyn std::error::
             let url = s3_url(expected_output.strip_prefix(volume_output_dir)?);
 
             print::bullet(format!("Checking if already uploaded: {url}"));
-            if s3_url_exists(url.clone()).await? {
+            if s3_url_exists(url.clone()).await?.is_some() {
                 print::bullet(format!("Already exists: {url}, skipping"));
                 return Ok(BuildStatus::Skipped);
             }

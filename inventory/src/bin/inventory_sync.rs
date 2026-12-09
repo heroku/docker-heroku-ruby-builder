@@ -1,11 +1,15 @@
 use bullet_stream::global::print;
+use chrono::DateTime;
+use chrono::Utc;
 use clap::builder::BoolValueParser;
 use clap::builder::TypedValueParser;
 use clap::{ArgAction, Parser};
 use fs_err as fs;
 use jruby_executable::{github_releases, jruby_build_properties};
 use shared::github::{self, GitHubToken, GitHubTokenArg};
-use shared::inventory::{RubyArtifact, RubyInventory, download_sha7_artifact, version_target};
+use shared::inventory::{
+    RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
+};
 use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
 use shared::{
     BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix, output_jruby_tar_path,
@@ -110,6 +114,36 @@ fn ruby_builds_to_sync(
     desired
 }
 
+/// Returns the last modified time for a given version/target
+async fn ruby_last_modified(
+    builds: &BTreeSet<(RubyDownloadVersion, BuildTarget)>,
+) -> (
+    BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>>,
+    Vec<Box<dyn Error>>,
+) {
+    let mut set = JoinSet::new();
+    for (version, target) in builds.iter().cloned() {
+        set.spawn(async move {
+            let url = version.tar_url(&target);
+            let Some(headers) = s3_url_exists(url.clone()).await? else {
+                return Ok(None);
+            };
+            let time = last_modified(&url, &headers)?;
+            Ok::<_, Box<dyn Error + Send + Sync>>(Some(((version, target), time)))
+        });
+    }
+
+    let mut errors: Vec<Box<dyn Error>> = Vec::new();
+    let found = set
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|result| result.map_err(|error| errors.push(error)).ok())
+        .flatten()
+        .collect();
+    (found, errors)
+}
+
 async fn ruby_call(
     ruby_inventory: &Path,
     min_ruby: &RubyDownloadVersion,
@@ -117,8 +151,9 @@ async fn ruby_call(
     rebuild_checksums: RebuildChecksums,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory = read_inventory(ruby_inventory)?;
-    let held: BTreeSet<(RubyDownloadVersion, BuildTarget)> =
+    let mut inventory: RubyInventory = read_inventory(ruby_inventory)?;
+
+    let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet(format!("Fetching releases from {}", *RELEASES_URL));
@@ -129,8 +164,29 @@ async fn ruby_call(
             Vec::new()
         }
     };
+
     print::bullet(format!("Found {} total releases", releases.len()));
-    let builds_to_sync = ruby_builds_to_sync(releases, held, min_ruby, rebuild_checksums);
+
+    print::bullet("Checking stale builds");
+    let (found, last_modified_errors) = ruby_last_modified(&held.keys().cloned().collect()).await;
+    errors.extend(last_modified_errors);
+    let stale: BTreeSet<(RubyDownloadVersion, BuildTarget)> = held
+        .iter()
+        .filter(|(key, held_at)| found.get(*key).is_some_and(|found_at| found_at != *held_at))
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    for (version, target) in &stale {
+        print::sub_bullet(format!("Stale `{}`", version.tar_url(target)));
+    }
+
+    let mut builds_to_sync = ruby_builds_to_sync(
+        releases,
+        held.into_keys().collect(),
+        min_ruby,
+        rebuild_checksums,
+    );
+    builds_to_sync.extend(stale);
 
     print::bullet(format!("Syncing {} total builds", builds_to_sync.len()));
 
@@ -145,7 +201,7 @@ async fn ruby_call(
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
                 let url = version.tar_url(&target);
-                let download = if s3_url_exists(url.clone()).await? {
+                let download = if s3_url_exists(url.clone()).await?.is_some() {
                     Download::Added(download_sha7_artifact(&url, &(&version).into(), target).await?)
                 } else {
                     Download::NotBuilt(url)
@@ -215,6 +271,62 @@ fn jruby_builds_to_sync(
     desired
 }
 
+/// Returns the last modified time for a given version/target
+async fn jruby_last_modified(
+    builds: &BTreeSet<(JRubyVersion, BuildTarget)>,
+    gh_token: &GitHubToken,
+) -> (
+    BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>>,
+    Vec<Box<dyn Error>>,
+) {
+    let mut errors: Vec<Box<dyn Error>> = Vec::new();
+    let mut builds_by_version: BTreeMap<JRubyVersion, Vec<BuildTarget>> = BTreeMap::new();
+    for (version, target) in builds.iter().cloned() {
+        builds_by_version.entry(version).or_default().push(target);
+    }
+
+    let mut set = JoinSet::new();
+    for (version, targets) in builds_by_version {
+        let stdlib = match jruby_build_properties(&version, gh_token)
+            .await
+            .and_then(|props| props.ruby_stdlib_version())
+        {
+            Ok(stdlib) => stdlib,
+            Err(error) => {
+                errors.push(error.into());
+                continue;
+            }
+        };
+
+        for target in targets {
+            let url = s3_url(&output_jruby_tar_path(
+                Path::new(""),
+                &version,
+                &stdlib,
+                &target.base_image,
+                None,
+            ));
+            let version = version.clone();
+            set.spawn(async move {
+                let Some(headers) = s3_url_exists(url.clone()).await? else {
+                    return Ok(None);
+                };
+                let time = last_modified(&url, &headers)?;
+                Ok::<_, Box<dyn Error + Send + Sync>>(Some(((version, target), time)))
+            });
+        }
+    }
+
+    let found = set
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|result| result.map_err(|error| errors.push(error)).ok())
+        .flatten()
+        .collect();
+    (found, errors)
+}
+
 async fn jruby_call(
     jruby_inventory: &Path,
     min_jruby: &JRubyVersion,
@@ -223,7 +335,7 @@ async fn jruby_call(
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let mut inventory = read_inventory(jruby_inventory)?;
-    let held: BTreeSet<(JRubyVersion, BuildTarget)> =
+    let held: BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet("Fetching releases");
@@ -231,7 +343,28 @@ async fn jruby_call(
         .await
         .unwrap_drain_errs(&mut errors);
     print::bullet(format!("Found {} total releases", releases.len()));
-    let builds_to_sync = jruby_builds_to_sync(releases, held, min_jruby, rebuild_checksums);
+
+    print::bullet("Checking stale builds");
+    let (found, last_modified_errors) =
+        jruby_last_modified(&held.keys().cloned().collect(), gh_token).await;
+    errors.extend(last_modified_errors);
+    let stale: BTreeSet<(JRubyVersion, BuildTarget)> = held
+        .iter()
+        .filter(|(key, held_at)| found.get(*key).is_some_and(|found_at| found_at != *held_at))
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    for (version, target) in &stale {
+        print::sub_bullet(format!("Stale {version} for {}", target.base_image));
+    }
+
+    let mut builds_to_sync = jruby_builds_to_sync(
+        releases,
+        held.into_keys().collect(),
+        min_jruby,
+        rebuild_checksums,
+    );
+    builds_to_sync.extend(stale);
 
     print::bullet(format!("Syncing {} total builds", builds_to_sync.len()));
 
@@ -270,7 +403,7 @@ async fn jruby_call(
                 let version = version.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;
-                    let download = if s3_url_exists(url.clone()).await? {
+                    let download = if s3_url_exists(url.clone()).await?.is_some() {
                         Download::Added(
                             download_sha7_artifact(&url, &(&version).into(), target).await?,
                         )
