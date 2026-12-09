@@ -1,17 +1,8 @@
-//! Create Heroku Dev Center changelog entries via the private API.
+//! Heroku Dev Center private API logic.
 //!
-//! The Dev Center private API exposes `POST /api/v1/private/changelog_items` to
-//! create an entry (from a `title`, `content` Markdown body, and optional
-//! `published` flag) and `GET /api/v1/private/changelog_items` to list existing
-//! entries newest-first (paginated). Both authenticate with HTTP Basic auth
-//! where the password is a Heroku OAuth token belonging to an active *admin* Dev
-//! Center user (an empty username is sent).
-//!
-//! Every entry is created through [`create_changelog_item`] (directly or via
-//! [`create_and_report`]); the underlying POST is private so a caller cannot
-//! bypass the duplicate guard. Creating an entry is not idempotent, so
-//! publishing is protected against duplicates: before each POST it queries
-//! existing entries by title for a matching published entry.
+//! - [`extract_token`] - Extracts Dev Center token from `HEROKU_DEVCENTER_API_TOKEN` environment variable.
+//! - [`create_changelog_item`] - Create a changelog entry.
+//! - [`changelog_summary`] - Summary of the changelog creation for workflow summary.
 
 use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retries_if};
 use chrono::{DateTime, Utc};
@@ -21,13 +12,10 @@ use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::time::Duration;
 
-/// Production DevCenter base URL
+/// Production Dev Center base URL
 static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://devcenter.heroku.com").expect("internal literal should be a valid URL")
 });
-
-/// The largest page the Dev Center private API will serve (`per_page`), used to
-/// page through title matches in as few requests as possible.
 const MAX_PER_PAGE: u32 = 120;
 
 /// A Heroku Dev Center OAuth token
@@ -86,39 +74,14 @@ pub enum Status {
 }
 
 /// A changelog entry to create with [`create_changelog_item`].
-///
-/// The [`status`](Self::status) field switches both the entry's end-user
-/// visibility and whether its creation is guarded against duplicates.
-///
-/// ```no_run
-/// use shared::devcenter::{self, DevCenterToken, NewChangelogItem, Status};
-///
-/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let token = DevCenterToken::try_from("heroku-oauth-token")?;
-/// let host = "https://devcenter.heroku.com".parse()?;
-/// let item = NewChangelogItem {
-///     title: "Ruby version 3.4.1 is now available".to_string(),
-///     content: "Details about the release.".to_string(),
-///     status: Status::Draft,
-/// };
-/// devcenter::create_changelog_item(&token, &item, Some(&host)).await?;
-/// # Ok(())
-/// # }
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChangelogItem {
-    /// Short headline, rendered by Dev Center as the entry heading.
     pub title: String,
-    /// Markdown body (without a repeated heading).
     pub content: String,
-    /// Publication state, which switches two coupled behaviors. [`Status::Published`]
-    /// is visible to end users and its creation is guarded against duplicates;
-    /// [`Status::Draft`] is hidden from end users and is created on every call
-    /// without that guard. See [`create_changelog_item`] for the exact rule.
     pub status: Status,
 }
 
-/// The subset of the `201 Created` response body that callers consume.
+/// The subset of the created response body
 ///
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -140,18 +103,15 @@ impl CreatedChangelogItem {
     }
 }
 
-/// An existing changelog entry as returned by the listing endpoint.
+/// An existing changelog entry item
 ///
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ExistingChangelogItem {
-    /// The changelog item's id.
     pub id: u64,
-    /// The entry heading.
     pub title: String,
     /// The Markdown body.
     pub content: String,
-    /// When the entry was created (the listing is ordered by this, newest first).
     pub created_at: DateTime<Utc>,
     /// When the entry was published, or `None` while it is an unpublished draft.
     #[serde(default)]
@@ -165,17 +125,14 @@ impl ExistingChangelogItem {
         self.published_at.is_some()
     }
 
-    /// Whether this entry is the same announcement as `item`: the same title
-    /// (ignoring surrounding whitespace) in the same publish state. Content is
-    /// deliberately excluded so a regenerated body cannot slip a second
-    /// customer-visible entry past the duplicate guard.
+    /// Check if published titles match
+    ///
+    /// Used for guarding duplicate changelog publishing
     fn matches(&self, item: &NewChangelogItem) -> bool {
         self.title.trim() == item.title.trim()
             && self.is_published() == (item.status == Status::Published)
     }
 
-    /// Represent this already-existing entry as the result of creating it, used
-    /// when a retried publish discovers the entry its own earlier attempt created.
     fn into_created(self) -> CreatedChangelogItem {
         CreatedChangelogItem {
             id: self.id,
@@ -194,14 +151,12 @@ struct ChangelogItemsPage {
     next_page: Option<u32>,
 }
 
-/// The result of [`create_changelog_item`].
+/// A changelog was created or found
 #[derive(Debug)]
 pub enum CreateOutcome {
-    /// A new entry was created (a draft, a fresh publish, or a publish recovered
-    /// from a retried attempt whose response was lost).
+    /// A new entry was created
     Created(CreatedChangelogItem),
-    /// Publishing was skipped: an existing published entry has the same title.
-    /// Nothing was created.
+    /// Nothing was created. An existing published entry has the same title.
     AlreadyPublished(ExistingChangelogItem),
 }
 
@@ -235,17 +190,14 @@ impl Display for CreateOutcome {
 /// Errors that can occur while creating or listing changelog items.
 #[derive(Debug, thiserror::Error)]
 pub enum DevCenterError {
-    /// The request could not be built or sent, or the response could not be read.
     #[error("Failed to reach Dev Center: {0}")]
     Transport(reqwest::Error),
 
-    /// `401 Unauthorized` -- the token is missing, invalid, or not an admin.
     #[error(
         "Dev Center denied access (401). Is HEROKU_DEVCENTER_API_TOKEN a valid, active admin Dev Center token?"
     )]
     AccessDenied,
 
-    /// `429 Too Many Requests` -- the private-API rate limit (60/min, 600/hour) was hit.
     #[error("Dev Center rate limit exceeded (429). Try again shortly.")]
     RateLimited,
 
@@ -258,18 +210,13 @@ pub enum DevCenterError {
     )]
     Unexpected(StatusUnexpected),
 
-    /// A publish POST was accepted but Dev Center left the entry an unpublished
-    /// draft, so the publish did not take effect and the entry is not visible.
     #[error(
         "Dev Center accepted the publish but left changelog item {id} an unpublished draft; the publish did not take effect."
     )]
-    PublishedAsDraft {
-        /// The id of the created-but-unpublished entry.
-        id: u64,
-    },
+    PublishedAsDraft { id: u64 },
 }
 
-/// A non-success Dev Center response that no other [`DevCenterError`] variant covers.
+/// A non-success Dev Center response
 #[derive(Debug)]
 pub struct StatusUnexpected {
     url: Url,
@@ -298,8 +245,6 @@ impl StatusUnexpected {
 }
 
 impl DevCenterError {
-    /// Whether retrying the request could plausibly succeed. Transport blips, rate
-    /// limiting, and server errors are transient; auth and validation failures are not.
     fn is_retryable(&self) -> bool {
         match self {
             DevCenterError::Transport(_) | DevCenterError::RateLimited => true,
@@ -318,14 +263,11 @@ struct RequestBody<'a> {
 struct Fields<'a> {
     title: &'a str,
     content: &'a str,
-    // Absent => draft. `"true"` => publish now (the Dev Center model treats
-    // `"1"`/`"true"` as publish and anything else as a draft).
+    // None => draft. `"true"` => publish now (the Dev Center model treats `"1"`/`"true"` as publish and anything else as a draft).
     #[serde(skip_serializing_if = "Option::is_none")]
     published: Option<&'static str>,
 }
 
-/// The shared HTTP client. `reqwest::Client` is internally reference-counted, so
-/// cloning this one instance is cheap.
 fn client() -> reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
@@ -339,52 +281,16 @@ fn client() -> reqwest::Client {
 
 /// Create a changelog entry, refusing to publish a duplicate.
 ///
-/// `host` is the Dev Center base URL (e.g. `https://devcenter.heroku.com`).
-/// Exposed for testing.
+/// A **publish** (`NewChangelogItem.status == Status::Published`) first queries existing entries
+/// whose title matches:
 ///
-/// A **draft** (`NewChangelogItem.status == Status::Draft`) is always created (duplicate
-/// drafts are harmless), which doubles as a check that the API and token work.
-/// Only transient failures are retried.
-///
-/// A **publish** (`NewChangelogItem.status == Status::Published`) first queries existing
-/// entries whose title contains `item`'s title for one matching it (ignoring
-/// surrounding whitespace) and publish state:
-///
-/// - If a pre-existing match is found, returns
-///   [`AlreadyPublished`](CreateOutcome::AlreadyPublished) **without creating
-///   anything**.
-/// - Otherwise it POSTs, retrying transient failures. Because the POST is not
-///   idempotent, each retry re-scans first: a match created at/after the call
-///   began is treated as a previous attempt's success and returned as
-///   [`Created`](CreateOutcome::Created) rather than posted again.
+/// - If a pre-existing match is found, returns [`AlreadyPublished`](CreateOutcome::AlreadyPublished)
+///   without creating anything.
+/// - Otherwise it POSTs, retrying transient failures with a duplicate re-scan.
 ///
 /// # Errors
 ///
-/// Returns [`DevCenterError`] on transport failure or a non-2xx response (see the
-/// variants). A failed duplicate scan fails closed: the entry is not published.
-///
-/// # Examples
-///
-/// ```no_run
-/// use shared::devcenter::{self, CreateOutcome, DevCenterToken, NewChangelogItem, Status};
-///
-/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let token = DevCenterToken::try_from("heroku-oauth-token")?;
-/// let host = "https://devcenter.heroku.com".parse()?;
-/// let item = NewChangelogItem {
-///     title: "Ruby version 3.4.1 is now available".to_string(),
-///     content: "Details about the release.".to_string(),
-///     status: Status::Draft,
-/// };
-/// match devcenter::create_changelog_item(&token, &item, Some(&host)).await? {
-///     CreateOutcome::Created(created) => println!("created id={}", created.id),
-///     CreateOutcome::AlreadyPublished(existing) => {
-///         println!("already published id={}", existing.id)
-///     }
-/// }
-/// # Ok(())
-/// # }
-/// ```
+/// Returns [`DevCenterError`] on transport failure or a non-2xx response (see the variants).
 pub async fn create_changelog_item(
     token: &DevCenterToken,
     item: &NewChangelogItem,
@@ -394,8 +300,8 @@ pub async fn create_changelog_item(
     if item.status == Status::Published {
         publish_guarding_duplicates_since(token, item, Utc::now(), Some(host)).await
     } else {
-        // Allow duplicate draft posts for testing against the live server. They do not
-        // show up to customers, but will create real database entries.
+        // Allow duplicate draft posts for testing against the live server. They do not show up to customers,
+        // but will create real database entries.
         let created = with_retries_if(DevCenterError::is_retryable, || {
             post_changelog_item(token, item, Some(host))
         })
@@ -419,9 +325,6 @@ pub fn extract_token(
     }
 }
 
-/// The public Dev Center URL for the changelog entry with `id`, e.g.
-/// `https://devcenter.heroku.com/changelog-items/3820`. A draft's URL only
-/// renders for a logged-in Dev Center admin until the entry is published.
 fn changelog_item_url(id: u64, host: Option<&Url>) -> Url {
     let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
@@ -452,15 +355,9 @@ pub fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String 
 
 /// Fetch existing changelog entries whose title contains `title`, newest first.
 ///
-/// Filtering happens server-side via the listing endpoint's `query` param, so
-/// only title matches are returned rather than the entire changelog. The
-/// listing's own order is not trusted: the collected entries are sorted, so a
-/// reordered or pinned entry cannot hide a match behind an older one. Paging
-/// continues until the listing ends. Each page request is retried on failure.
-///
 /// # Errors
 ///
-/// Returns [`DevCenterError`] on transport failure or a non-2xx response.
+/// Returns [`DevCenterError`] on transport failure or a non-2xx response (after retries).
 async fn find_changelog_items_by_title(
     token: &DevCenterToken,
     title: &str,
@@ -489,10 +386,6 @@ async fn find_changelog_items_by_title(
 }
 
 /// Publish `item`, guarding against duplicates relative to `started_at`.
-///
-/// Split out from [`create_changelog_item`] so `started_at` -- the boundary
-/// separating a pre-existing duplicate from this call's own (possibly retried)
-/// creation -- can be supplied deterministically in tests.
 async fn publish_guarding_duplicates_since(
     token: &DevCenterToken,
     item: &NewChangelogItem,
@@ -505,8 +398,6 @@ async fn publish_guarding_duplicates_since(
     loop {
         attempts += 1;
 
-        // Fails closed: the `?` means a scan error returns without POSTing, so a
-        // failed scan can never let a duplicate publish through.
         let candidates = find_changelog_items_by_title(token, &item.title, Some(host)).await?;
 
         let mut preexisting = None;
@@ -523,8 +414,7 @@ async fn publish_guarding_duplicates_since(
         }
 
         match post_changelog_item(token, item, Some(host)).await {
-            // A publish that comes back unpublished is an invisible draft, not a
-            // success; retrying would POST a duplicate, so fail hard instead.
+            // Retrying would POST a duplicate. Fail hard instead.
             Ok(created) if !created.is_published() => {
                 return Err(DevCenterError::PublishedAsDraft { id: created.id });
             }
@@ -538,8 +428,6 @@ async fn publish_guarding_duplicates_since(
     }
 }
 
-/// Read a response body for use in an error message, substituting a sentinel
-/// when the body itself cannot be read (so the failure is never silent/blank).
 async fn error_body(response: reqwest::Response) -> String {
     response
         .text()
@@ -548,10 +436,6 @@ async fn error_body(response: reqwest::Response) -> String {
 }
 
 /// Fetch a single page of the changelog listing endpoint.
-///
-/// The endpoint tends to return entries newest first (`created_at` descending),
-/// but the private API does not guarantee that order, so callers must not rely
-/// on it. [`find_changelog_items_by_title`] sorts defensively instead.
 async fn list_changelog_items_page(
     token: &DevCenterToken,
     query: &str,
@@ -591,10 +475,9 @@ async fn list_changelog_items_page(
     }
 }
 
-/// POST a changelog item to `{host}/api/v1/private/changelog_items`.
+/// Primitive for creating a changelog item.
 ///
-/// Private on purpose: publishing must go through [`create_changelog_item`] so it
-/// cannot skip the duplicate guard.
+/// Use [`create_changelog_item`] for the guarded, public API.
 async fn post_changelog_item(
     token: &DevCenterToken,
     item: &NewChangelogItem,
