@@ -535,6 +535,17 @@ pub struct ArticleRead {
     content: String,
 }
 
+impl ArticleRead {
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn new(content: &str) -> Self {
+        let content = content.to_string();
+        Self { content }
+    }
+}
+
 /// Article after successful update
 ///
 /// Unknown fields in the response are ignored.

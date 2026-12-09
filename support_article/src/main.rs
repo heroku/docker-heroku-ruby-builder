@@ -8,7 +8,7 @@ use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use fs_err as fs;
 use indoc::formatdoc;
-use shared::devcenter::ArticleId;
+use shared::devcenter::{ArticleId, ArticleRead};
 use shared::github::{self, GitHubTokenArg};
 use shared::inventory::{RubyInventory, version_target};
 use shared::ruby_lang::{BRANCHES_URL, ruby_lang_branches};
@@ -135,6 +135,19 @@ fn split_generated<'a>(contents: &'a str, name: &str) -> Result<(&'a str, &'a st
     Ok((&contents[..start], &contents[stop..]))
 }
 
+/// Replaces markers embedded in <https://devcenter.heroku.com/admin/articles/698/edit> for embedding
+/// the Ruby/JRuby tables <https://devcenter.heroku.com/articles/ruby-support-reference>
+fn replace_ruby_support(
+    article: &ArticleRead,
+    ruby: &RubyTable,
+    jruby: &JRubyTable,
+) -> Result<String, BoxError> {
+    let (before, after) = split_generated(article.content(), "ruby_versions_table")?;
+    let replaced = format!("{before}\n{}\n{after}", ruby.render()?);
+    let (before, after) = split_generated(&replaced, "jruby_versions_table")?;
+    Ok(format!("{before}\n{}\n{after}", jruby.render()?))
+}
+
 async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
@@ -175,6 +188,63 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use shared::BaseImage;
+    use shared::ruby_lang::BranchStatus;
+    use support_article::jruby_table::{JRubyBuild, JRubyRelease};
+    use support_article::ruby_table::RubyBuild;
+
+    #[test]
+    fn replace_ruby_support_replaces_both_tables_and_keeps_the_rest() {
+        let heroku_24 = || BTreeSet::from([BaseImage::new("heroku-24").unwrap()]);
+        let ruby = RubyTable::new(
+            &[("3.4".parse().unwrap(), BranchStatus::NormalMaintenance)],
+            &[RubyBuild {
+                version: RubyDownloadVersion::new("3.4.1").unwrap(),
+                base_images: heroku_24(),
+            }],
+            "3.4".parse().unwrap(),
+        )
+        .unwrap();
+        let jruby = JRubyTable::new(
+            &[JRubyBuild {
+                release: JRubyRelease {
+                    version: JRubyVersion::parse("10.0.2.0").unwrap(),
+                    ruby_compat: RubyDownloadVersion::new("3.4.2").unwrap(),
+                },
+                base_images: heroku_24(),
+            }],
+            "10.0".parse().unwrap(),
+        )
+        .unwrap();
+        let article = ArticleRead::new(indoc::indoc! {"
+            Intro
+            <!-- BEGIN GENERATED ruby_versions_table -->
+            old ruby table
+            <!-- END GENERATED ruby_versions_table -->
+            Middle
+            <!-- BEGIN GENERATED jruby_versions_table -->
+            old jruby table
+            <!-- END GENERATED jruby_versions_table -->
+            Outro
+        "});
+
+        let content = replace_ruby_support(&article, &ruby, &jruby)
+            .unwrap()
+            .replace(&ruby.render().unwrap(), "{ruby table}")
+            .replace(&jruby.render().unwrap(), "{jruby table}");
+        insta::assert_snapshot!(content, @r"
+        Intro
+        <!-- BEGIN GENERATED ruby_versions_table -->
+        {ruby table}
+        <!-- END GENERATED ruby_versions_table -->
+        Middle
+        <!-- BEGIN GENERATED jruby_versions_table -->
+        {jruby table}
+        <!-- END GENERATED jruby_versions_table -->
+        Outro
+        ");
+    }
+
     #[test]
     fn split_generated_keeps_markers() {
         let contents = "a<!-- BEGIN GENERATED x -->in the middle<!-- END GENERATED x -->b";
