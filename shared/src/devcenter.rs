@@ -21,9 +21,8 @@ use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::time::Duration;
 
-/// Production Dev Center base URL, parsed once and shared by callers of
-/// [`create_changelog_item`] as its `host`.
-pub static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+/// Production DevCenter base URL
+static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://devcenter.heroku.com").expect("internal literal should be a valid URL")
 });
 
