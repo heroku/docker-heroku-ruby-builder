@@ -100,7 +100,7 @@ pub enum Status {
 ///     content: "Details about the release.".to_string(),
 ///     status: Status::Draft,
 /// };
-/// devcenter::create_changelog_item(&host, &token, &item).await?;
+/// devcenter::create_changelog_item(&token, &item, Some(&host)).await?;
 /// # Ok(())
 /// # }
 /// ```
@@ -375,7 +375,7 @@ fn client() -> reqwest::Client {
 ///     content: "Details about the release.".to_string(),
 ///     status: Status::Draft,
 /// };
-/// match devcenter::create_changelog_item(&host, &token, &item).await? {
+/// match devcenter::create_changelog_item(&token, &item, Some(&host)).await? {
 ///     CreateOutcome::Created(created) => println!("created id={}", created.id),
 ///     CreateOutcome::AlreadyPublished(existing) => {
 ///         println!("already published id={}", existing.id)
@@ -385,10 +385,11 @@ fn client() -> reqwest::Client {
 /// # }
 /// ```
 pub async fn create_changelog_item(
-    host: &Url,
     token: &DevCenterToken,
     item: &NewChangelogItem,
+    host: Option<&Url>,
 ) -> Result<CreateOutcome, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     if item.status == Status::Published {
         publish_guarding_duplicates_since(host, token, item, Utc::now()).await
     } else {
@@ -434,7 +435,7 @@ pub async fn create_and_report(
     summary_path: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let token = token_from_env(std::env::var_os("HEROKU_DEVCENTER_API_TOKEN"))?;
-    let outcome = create_changelog_item(&DEVCENTER_HOST, &token, item).await?;
+    let outcome = create_changelog_item(&token, item, None).await?;
 
     if let Err(error) = write_changelog_summary(summary_path, &outcome, &DEVCENTER_HOST) {
         eprintln!("Warning: failed to write changelog summary: {error}");
@@ -1091,7 +1092,7 @@ mod test {
             )
         });
 
-        let outcome = create_changelog_item(&addr, &token(), &draft("t", "c"))
+        let outcome = create_changelog_item(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap();
 
@@ -1114,7 +1115,7 @@ mod test {
             (401, r#"{"error":"Access denied"}"#.to_string())
         });
 
-        let error = create_changelog_item(&addr, &token(), &draft("t", "c"))
+        let error = create_changelog_item(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -1137,7 +1138,7 @@ mod test {
             ),
         });
 
-        let outcome = create_changelog_item(&addr, &token(), &publish("New", "body"))
+        let outcome = create_changelog_item(&token(), &publish("New", "body"), Some(&addr))
             .await
             .unwrap();
 
