@@ -214,13 +214,6 @@ pub enum DevCenterError {
     )]
     AccessDenied,
 
-    /// `422 Unprocessable Entity` -- Dev Center rejected the changelog fields.
-    #[error("Dev Center rejected the changelog (422): {body}")]
-    Validation {
-        /// The raw response body describing the validation failure.
-        body: String,
-    },
-
     /// `429 Too Many Requests` -- the private-API rate limit (60/min, 600/hour) was hit.
     #[error("Dev Center rate limit exceeded (429). Try again shortly.")]
     RateLimited,
@@ -280,9 +273,7 @@ impl DevCenterError {
         match self {
             DevCenterError::Transport(_) | DevCenterError::RateLimited => true,
             DevCenterError::Unexpected(response) => response.status().is_server_error(),
-            DevCenterError::AccessDenied
-            | DevCenterError::Validation { .. }
-            | DevCenterError::PublishedAsDraft { .. } => false,
+            DevCenterError::AccessDenied | DevCenterError::PublishedAsDraft { .. } => false,
         }
     }
 }
@@ -682,9 +673,6 @@ async fn post_changelog_item(
             .await
             .map_err(DevCenterError::Transport),
         StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
-        StatusCode::UNPROCESSABLE_ENTITY => Err(DevCenterError::Validation {
-            body: error_body(response).await,
-        }),
         StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
         _ => Err(DevCenterError::Unexpected(StatusUnexpected {
             url: response.url().clone(),
@@ -945,7 +933,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn maps_422_and_preserves_body() {
+    async fn maps_422_to_unexpected_and_preserves_body() {
         let (addr, _requests) =
             spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
 
@@ -954,8 +942,11 @@ mod test {
             .unwrap_err();
 
         match error {
-            DevCenterError::Validation { body } => assert!(body.contains("can't be blank")),
-            other => panic!("expected Validation, got {other:?}"),
+            DevCenterError::Unexpected(response) => {
+                assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(response.body().contains("can't be blank"));
+            }
+            other => panic!("expected Unexpected, got {other:?}"),
         }
     }
 
