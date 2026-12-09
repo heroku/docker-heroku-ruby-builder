@@ -107,7 +107,7 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     Ok(Tables { ruby, jruby })
 }
 
-async fn print_tables(args: PrintArgs) -> Result<(), BoxError> {
+async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
     let tables = generate(args.tables).await?;
@@ -129,7 +129,7 @@ async fn print_tables(args: PrintArgs) -> Result<(), BoxError> {
 async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Print(args) => print_tables(args).await,
+        Command::Print(args) => print_call(args).await,
     };
 
     if let Err(error) = result {
