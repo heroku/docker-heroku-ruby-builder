@@ -437,7 +437,7 @@ pub async fn create_and_report(
     let token = token_from_env(std::env::var_os("HEROKU_DEVCENTER_API_TOKEN"))?;
     let outcome = create_changelog_item(&token, item, None).await?;
 
-    if let Err(error) = write_changelog_summary(summary_path, &outcome, &DEVCENTER_HOST) {
+    if let Err(error) = write_changelog_summary(summary_path, &outcome, None) {
         eprintln!("Warning: failed to write changelog summary: {error}");
     }
 
@@ -483,10 +483,10 @@ fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
 fn write_changelog_summary(
     path: Option<&Path>,
     outcome: &CreateOutcome,
-    host: &Url,
+    host: Option<&Url>,
 ) -> std::io::Result<()> {
     let Some(path) = path else { return Ok(()) };
-    let markdown = changelog_summary(outcome, Some(host));
+    let markdown = changelog_summary(outcome, host);
     fs_err::OpenOptions::new()
         .append(true)
         .create(true)
@@ -1682,7 +1682,7 @@ mod test {
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        write_changelog_summary(Some(&path), &outcome, &host).unwrap();
+        write_changelog_summary(Some(&path), &outcome, Some(&host)).unwrap();
 
         let contents = fs_err::read_to_string(&path).unwrap();
         assert!(
@@ -1702,7 +1702,7 @@ mod test {
             published_at: None,
         });
 
-        write_changelog_summary(None, &outcome, &host).unwrap();
+        write_changelog_summary(None, &outcome, Some(&host)).unwrap();
     }
 
     #[test]
