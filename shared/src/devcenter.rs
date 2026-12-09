@@ -436,9 +436,7 @@ pub async fn create_and_report(
     let token = token_from_env(std::env::var_os("HEROKU_DEVCENTER_API_TOKEN"))?;
     let outcome = create_changelog_item(&DEVCENTER_HOST, &token, item).await?;
 
-    if let Err(error) =
-        write_changelog_summary(summary_path, &outcome, &item.title, &DEVCENTER_HOST)
-    {
+    if let Err(error) = write_changelog_summary(summary_path, &outcome, &DEVCENTER_HOST) {
         eprintln!("Warning: failed to write changelog summary: {error}");
     }
 
@@ -455,16 +453,11 @@ fn changelog_item_url(host: &Url, id: u64) -> Url {
     url
 }
 
-/// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`, naming
-/// the entry and its bare (auto-linked) Dev Center URL.
-///
-/// `item_title` is the title that was submitted, used for a freshly
-/// [`Created`](CreateOutcome::Created) entry (whose API response carries no
-/// title); an [`AlreadyPublished`](CreateOutcome::AlreadyPublished) match instead
-/// reports the existing entry's own title.
-fn changelog_summary(outcome: &CreateOutcome, item_title: &str, host: &Url) -> String {
+/// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`
+fn changelog_summary(outcome: &CreateOutcome, host: &Url) -> String {
     let line = match outcome {
         CreateOutcome::Created(created) => {
+            let item_title = created.title.trim();
             let url = changelog_item_url(host, created.id);
             if created.is_published() {
                 format!("📣 Published: {item_title} {url}")
@@ -488,11 +481,10 @@ fn changelog_summary(outcome: &CreateOutcome, item_title: &str, host: &Url) -> S
 fn write_changelog_summary(
     path: Option<&Path>,
     outcome: &CreateOutcome,
-    item_title: &str,
     host: &Url,
 ) -> std::io::Result<()> {
     let Some(path) = path else { return Ok(()) };
-    let markdown = changelog_summary(outcome, item_title, host);
+    let markdown = changelog_summary(outcome, host);
     fs_err::OpenOptions::new()
         .append(true)
         .create(true)
@@ -1612,7 +1604,7 @@ mod test {
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, "Ruby version 3.4.1 is now available", &host);
+        let summary = changelog_summary(&outcome, &host);
 
         assert!(
             summary.contains(
@@ -1635,7 +1627,7 @@ mod test {
             published_at: None,
         });
 
-        let summary = changelog_summary(&outcome, "Ruby version 3.4.1 is now available", &host);
+        let summary = changelog_summary(&outcome, &host);
 
         assert!(summary.contains("Drafted"), "summary: {summary}");
         assert!(
@@ -1661,7 +1653,7 @@ mod test {
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, "ignored fallback title", &host);
+        let summary = changelog_summary(&outcome, &host);
 
         assert!(summary.contains("Already published"), "summary: {summary}");
         assert!(
@@ -1669,10 +1661,6 @@ mod test {
                 "Ruby version 3.4.1 is now available https://devcenter.heroku.com/changelog-items/5"
             ),
             "summary should use the existing entry's trimmed title: {summary}"
-        );
-        assert!(
-            !summary.contains("ignored fallback title"),
-            "an existing match reports its own title, not the submitted one: {summary}"
         );
     }
 
@@ -1687,13 +1675,7 @@ mod test {
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        write_changelog_summary(
-            Some(&path),
-            &outcome,
-            "Ruby version 3.4.1 is now available",
-            &host,
-        )
-        .unwrap();
+        write_changelog_summary(Some(&path), &outcome, &host).unwrap();
 
         let contents = fs_err::read_to_string(&path).unwrap();
         assert!(
@@ -1713,7 +1695,7 @@ mod test {
             published_at: None,
         });
 
-        write_changelog_summary(None, &outcome, "unused", &host).unwrap();
+        write_changelog_summary(None, &outcome, &host).unwrap();
     }
 
     #[test]
