@@ -17,7 +17,7 @@ use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retri
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use reqwest::{StatusCode, Url};
-use std::fmt;
+use std::fmt::{self, Display};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -199,6 +199,33 @@ pub enum CreateOutcome {
     /// Publishing was skipped: an existing published entry has the same title.
     /// Nothing was created.
     AlreadyPublished(ExistingChangelogItem),
+}
+
+impl Display for CreateOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CreateOutcome::Created(created) => {
+                write!(
+                    f,
+                    "Created changelog item id={id} ({state})",
+                    id = created.id,
+                    state = if created.is_published() {
+                        "published"
+                    } else {
+                        "draft"
+                    },
+                )
+            }
+            CreateOutcome::AlreadyPublished(existing) => {
+                write!(
+                    f,
+                    "Matching changelog item already published id={id} ({title:?}); nothing to create",
+                    id = existing.id,
+                    title = existing.title,
+                )
+            }
+        }
+    }
 }
 
 /// Errors that can occur while creating or listing changelog items.
@@ -412,39 +439,8 @@ pub async fn create_and_report(
         eprintln!("Warning: failed to write changelog summary: {error}");
     }
 
-    report_outcome(outcome)
-}
-
-/// Turn a [`CreateOutcome`] into a process result.
-///
-/// Both variants are success. A newly created entry is printed; an
-/// [`AlreadyPublished`](CreateOutcome::AlreadyPublished) match means a matching
-/// entry already exists, so publishing is an idempotent no-op -- a re-run of a
-/// build for an already-announced version finds its earlier changelog and leaves
-/// it untouched.
-fn report_outcome(outcome: CreateOutcome) -> Result<(), Box<dyn std::error::Error>> {
-    match outcome {
-        CreateOutcome::Created(created) => {
-            println!(
-                "Created changelog item id={id} ({state})",
-                id = created.id,
-                state = if created.is_published() {
-                    "published"
-                } else {
-                    "draft"
-                },
-            );
-            Ok(())
-        }
-        CreateOutcome::AlreadyPublished(existing) => {
-            println!(
-                "Matching changelog item already published id={id} ({title:?}); nothing to create",
-                id = existing.id,
-                title = existing.title,
-            );
-            Ok(())
-        }
-    }
+    println!("{outcome}");
+    Ok(())
 }
 
 /// The public Dev Center URL for the changelog entry with `id`, e.g.
@@ -1690,7 +1686,7 @@ mod test {
     }
 
     #[test]
-    fn already_published_is_reported_as_success() {
+    fn displays_already_published_with_id_and_title() {
         let outcome = CreateOutcome::AlreadyPublished(ExistingChangelogItem {
             id: 5,
             title: "Ruby 3.4.1".to_string(),
@@ -1699,19 +1695,32 @@ mod test {
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
 
-        assert!(
-            report_outcome(outcome).is_ok(),
-            "finding a matching publish is the idempotent outcome of a re-run, not a failure"
+        assert_eq!(
+            outcome.to_string(),
+            "Matching changelog item already published id=5 (\"Ruby 3.4.1\"); nothing to create"
         );
     }
 
     #[test]
-    fn a_created_entry_is_reported_as_success() {
+    fn displays_created_published_entry() {
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 100,
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        assert!(report_outcome(outcome).is_ok());
+        assert_eq!(
+            outcome.to_string(),
+            "Created changelog item id=100 (published)"
+        );
+    }
+
+    #[test]
+    fn displays_created_draft_entry() {
+        let outcome = CreateOutcome::Created(CreatedChangelogItem {
+            id: 101,
+            published_at: None,
+        });
+
+        assert_eq!(outcome.to_string(), "Created changelog item id=101 (draft)");
     }
 }
