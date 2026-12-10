@@ -216,7 +216,9 @@ mod tests {
             "10.0".parse().unwrap(),
         )
         .unwrap();
-        let article = ArticleRead::new(indoc::indoc! {"
+        let article = ArticleRead::new(
+            ArticleId(698),
+            indoc::indoc! {"
             Intro
             <!-- BEGIN GENERATED ruby_versions_table -->
             old ruby table
@@ -226,7 +228,8 @@ mod tests {
             old jruby table
             <!-- END GENERATED jruby_versions_table -->
             Outro
-        "});
+        "},
+        );
 
         let content = replace_ruby_support(&article, &ruby, &jruby)
             .unwrap()

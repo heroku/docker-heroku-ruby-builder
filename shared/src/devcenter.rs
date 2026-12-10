@@ -518,6 +518,10 @@ impl ArticleId {
         url.set_path(&format!("/api/v1/private/articles/{self}"));
         url
     }
+
+    fn staging_url(&self, host: Option<Url>) -> Url {
+        todo!()
+    }
 }
 
 impl fmt::Display for ArticleId {
@@ -531,6 +535,7 @@ impl fmt::Display for ArticleId {
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ArticleRead {
+    id: ArticleId,
     /// Markdown body.
     content: String,
 }
@@ -540,9 +545,9 @@ impl ArticleRead {
         &self.content
     }
 
-    pub fn new(content: &str) -> Self {
+    pub fn new(id: ArticleId, content: &str) -> Self {
         let content = content.to_string();
-        Self { content }
+        Self { id, content }
     }
 }
 
@@ -607,6 +612,58 @@ pub async fn article_update(
             .map_err(DevCenterError::Transport)
     })
     .await
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct StagingArticle {
+    id: ArticleId,
+    original_id: ArticleId,
+    staged_from_version: u64,
+    versions_count: u64,
+}
+
+impl StagingArticle {
+    pub fn edit_url(&self, host: Option<Url>) -> Url {
+        todo!()
+    }
+
+    pub fn diff_url(&self, host: Option<Url>) -> Url {
+        todo!()
+    }
+}
+
+pub async fn staging_article_prepare(
+    token: &DevCenterToken,
+    original: &ArticleRead,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    todo!()
+}
+
+pub async fn staging_article_update(
+    token: &DevCenterToken,
+    staging: StagingArticle,
+    content: &str,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    todo!()
+}
+
+async fn staging_article_get(
+    token: &DevCenterToken,
+    id: ArticleId,
+    host: Option<Url>,
+) -> Result<Option<StagingArticle>, DevCenterError> {
+    todo!()
+}
+
+async fn staging_article_create(
+    token: &DevCenterToken,
+    id: ArticleId,
+    content: &str,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    todo!()
 }
 
 #[cfg(test)]
