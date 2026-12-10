@@ -47,7 +47,7 @@ struct TableArgs {
     github: GitHubTokenArg,
 
     /// Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1`.
-    #[arg(long, default_value_t = MajorMinor::from(&*shared::MIN_RUBY_VERSION))]
+    #[arg(long, default_value_t = MajorMinor { major: 3, minor: 1 })]
     minimum_ruby_major_minor: MajorMinor,
 
     /// Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`.
@@ -342,7 +342,7 @@ mod tests {
               --gh-token <TOKEN>
                   GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
               --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR>
-                  Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1` [default: 3.2]
+                  Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1` [default: 3.1]
               --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
                   Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4` [default: 9.4]
               --ruby-inventory <RUBY_INVENTORY>
