@@ -18,6 +18,25 @@ static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
 });
 const MAX_PER_PAGE: u32 = 120;
 
+/// The `--devcenter-token` CLI argument
+///
+/// Add it to a parser with `#[command(flatten)]`.
+#[derive(Debug, Clone, clap::Args)]
+// Keeps this doc out of the parent command's `--help`.
+#[command(about = None, long_about = None)]
+pub struct HerokuDevcenterTokenArg {
+    /// Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth token) <command>`
+    #[arg(
+        id = "devcenter_token",
+        value_name = "TOKEN",
+        long = "devcenter-token",
+        env = "HEROKU_DEVCENTER_API_TOKEN",
+        hide_env_values = true,
+        value_parser = |s: &str| DevCenterToken::try_from(s)
+    )]
+    pub token: DevCenterToken,
+}
+
 /// A Heroku Dev Center OAuth token
 ///
 /// - Intentionally does not implement: `Display`, `Deref`

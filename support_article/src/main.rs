@@ -77,6 +77,9 @@ struct DevcenterArgs {
     /// Whether to update the live, published article or stage a draft.
     #[arg(long, value_enum)]
     status: Status,
+
+    #[command(flatten)]
+    heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
 }
 
 struct Tables {
@@ -134,7 +137,7 @@ async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
 
     print::h2("Devcenter article");
     let id = ArticleId(698); // https://devcenter.heroku.com/articles/ruby-support-reference
-    let token = devcenter::extract_token(std::env::vars_os())?;
+    let token = args.heroku_devcenter.token;
     let article = devcenter::article_get(&token, id, None).await?;
     let content = replace_ruby_support(&article, &tables.ruby, &tables.jruby)?;
 
