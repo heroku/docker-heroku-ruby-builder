@@ -520,7 +520,9 @@ impl ArticleId {
     }
 
     fn staging_url(&self, host: Option<Url>) -> Url {
-        todo!()
+        let mut url = self.url(host);
+        url.set_path(&format!("{}/staging", url.path()));
+        url
     }
 }
 
@@ -624,11 +626,23 @@ pub struct StagingArticle {
 
 impl StagingArticle {
     pub fn edit_url(&self, host: Option<Url>) -> Url {
-        todo!()
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!("/admin/articles/{}/edit", self.id));
+        url
     }
 
     pub fn diff_url(&self, host: Option<Url>) -> Url {
-        todo!()
+        let Self {
+            id,
+            original_id,
+            staged_from_version,
+            versions_count,
+        } = self;
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!(
+            "/admin/articles/{id}/diff/{original_id}v{staged_from_version}..{id}v{versions_count}"
+        ));
+        url
     }
 }
 
@@ -760,6 +774,25 @@ mod test {
 
     fn at(rfc3339: &str) -> DateTime<Utc> {
         rfc3339.parse().unwrap()
+    }
+
+    #[test]
+    fn staging_article_admin_urls() {
+        let staging = StagingArticle {
+            id: ArticleId(1234),
+            original_id: ArticleId(698),
+            staged_from_version: 41,
+            versions_count: 2,
+        };
+
+        assert_eq!(
+            staging.edit_url(None).as_str(),
+            "https://devcenter.heroku.com/admin/articles/1234/edit"
+        );
+        assert_eq!(
+            staging.diff_url(None).as_str(),
+            "https://devcenter.heroku.com/admin/articles/1234/diff/698v41..1234v2"
+        );
     }
 
     #[test]
