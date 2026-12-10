@@ -426,13 +426,6 @@ async fn changelog_item_publish_guarding_duplicates_since(
     }
 }
 
-async fn error_body(response: reqwest::Response) -> String {
-    response
-        .text()
-        .await
-        .unwrap_or_else(|err| format!("<failed to read response body: {err}>"))
-}
-
 async fn send(token: &DevCenterToken, request: RequestBuilder) -> Result<Response, DevCenterError> {
     request
         .basic_auth("", Some(token.as_str()))
@@ -440,6 +433,26 @@ async fn send(token: &DevCenterToken, request: RequestBuilder) -> Result<Respons
         .send()
         .await
         .map_err(DevCenterError::Transport)
+}
+
+async fn check_status(
+    response: Response,
+    ok_codes: &[StatusCode],
+) -> Result<Response, DevCenterError> {
+    let status = response.status();
+    match status {
+        _ if ok_codes.contains(&status) => Ok(response),
+        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
+        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
+        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
+            url: response.url().clone(),
+            body: response
+                .text()
+                .await
+                .unwrap_or_else(|err| format!("<failed to read response body: {err}>")),
+            status,
+        })),
+    }
 }
 
 /// Fetch a single page of the changelog listing endpoint.
@@ -460,20 +473,11 @@ async fn changelog_items_page_list(
 
     let response = send(token, client().get(url)).await?;
 
-    let status = response.status();
-    match status {
-        StatusCode::OK => response
-            .json::<ChangelogItemsPage>()
-            .await
-            .map_err(DevCenterError::Transport),
-        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
-        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
-            url: response.url().clone(),
-            body: error_body(response).await,
-            status,
-        })),
-    }
+    check_status(response, &[StatusCode::OK])
+        .await?
+        .json::<ChangelogItemsPage>()
+        .await
+        .map_err(DevCenterError::Transport)
 }
 
 /// Primitive for creating a changelog item.
@@ -496,21 +500,11 @@ async fn changelog_item_post_no_retry(
     };
 
     let response = send(token, client().post(url).json(&body)).await?;
-
-    let status = response.status();
-    match status {
-        StatusCode::CREATED | StatusCode::OK => response
-            .json::<CreatedChangelogItem>()
-            .await
-            .map_err(DevCenterError::Transport),
-        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
-        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
-            url: response.url().clone(),
-            body: error_body(response).await,
-            status,
-        })),
-    }
+    check_status(response, &[StatusCode::CREATED, StatusCode::OK])
+        .await?
+        .json::<CreatedChangelogItem>()
+        .await
+        .map_err(DevCenterError::Transport)
 }
 
 #[cfg(test)]
