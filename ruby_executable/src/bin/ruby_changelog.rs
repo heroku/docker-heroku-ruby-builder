@@ -84,7 +84,7 @@ where
 
 async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
     let ChangelogParts { title, content } = ruby_changelog_parts(&args.version);
-    let outcome = devcenter::create_changelog_item(
+    let outcome = devcenter::changelog_item_create(
         &devcenter::extract_token(env::vars_os())?,
         &NewChangelogItem {
             title,

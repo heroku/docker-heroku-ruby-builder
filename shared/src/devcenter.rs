@@ -1,7 +1,7 @@
 //! Heroku Dev Center private API logic.
 //!
 //! - [`extract_token`] - Extracts Dev Center token from `HEROKU_DEVCENTER_API_TOKEN` environment variable.
-//! - [`create_changelog_item`] - Create a changelog entry.
+//! - [`changelog_item_create`] - Create a changelog entry.
 //! - [`changelog_summary`] - Summary of the changelog creation for workflow summary.
 
 use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retries_if};
@@ -73,7 +73,7 @@ pub enum Status {
     Published,
 }
 
-/// A changelog entry to create with [`create_changelog_item`].
+/// A changelog entry to create with [`changelog_item_create`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChangelogItem {
     pub title: String,
@@ -289,19 +289,19 @@ fn client() -> reqwest::Client {
 /// # Errors
 ///
 /// Returns [`DevCenterError`] on transport failure or a non-2xx response (see the variants).
-pub async fn create_changelog_item(
+pub async fn changelog_item_create(
     token: &DevCenterToken,
     item: &NewChangelogItem,
     host: Option<&Url>,
 ) -> Result<CreateOutcome, DevCenterError> {
     let host = host.unwrap_or(&DEVCENTER_HOST);
     if item.status == Status::Published {
-        publish_guarding_duplicates_since(token, item, Utc::now(), Some(host)).await
+        changelog_item_publish_guarding_duplicates_since(token, item, Utc::now(), Some(host)).await
     } else {
         // Allow duplicate draft posts for testing against the live server. They do not show up to customers,
         // but will create real database entries.
         let created = with_retries_if(DevCenterError::is_retryable, || {
-            post_changelog_item(token, item, Some(host))
+            changelog_item_post(token, item, Some(host))
         })
         .await?;
         Ok(CreateOutcome::Created(created))
@@ -356,7 +356,7 @@ pub fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String 
 /// # Errors
 ///
 /// Returns [`DevCenterError`] on transport failure or a non-2xx response (after retries).
-async fn find_changelog_items_by_title(
+async fn changelog_items_find_by_title(
     token: &DevCenterToken,
     title: &str,
     host: Option<&Url>,
@@ -367,7 +367,7 @@ async fn find_changelog_items_by_title(
 
     loop {
         let ChangelogItemsPage { results, next_page } = with_retries(|| {
-            list_changelog_items_page(token, title, page, MAX_PER_PAGE, Some(host))
+            changelog_items_page_list(token, title, page, MAX_PER_PAGE, Some(host))
         })
         .await?;
 
@@ -384,7 +384,7 @@ async fn find_changelog_items_by_title(
 }
 
 /// Publish `item`, guarding against duplicates relative to `started_at`.
-async fn publish_guarding_duplicates_since(
+async fn changelog_item_publish_guarding_duplicates_since(
     token: &DevCenterToken,
     item: &NewChangelogItem,
     started_at: DateTime<Utc>,
@@ -396,7 +396,7 @@ async fn publish_guarding_duplicates_since(
     loop {
         attempts += 1;
 
-        let candidates = find_changelog_items_by_title(token, &item.title, Some(host)).await?;
+        let candidates = changelog_items_find_by_title(token, &item.title, Some(host)).await?;
 
         let mut preexisting = None;
         for candidate in candidates {
@@ -411,7 +411,7 @@ async fn publish_guarding_duplicates_since(
             return Ok(CreateOutcome::AlreadyPublished(existing));
         }
 
-        match post_changelog_item(token, item, Some(host)).await {
+        match changelog_item_post(token, item, Some(host)).await {
             // Retrying would POST a duplicate. Fail hard instead.
             Ok(created) if !created.is_published() => {
                 return Err(DevCenterError::PublishedAsDraft { id: created.id });
@@ -434,7 +434,7 @@ async fn error_body(response: reqwest::Response) -> String {
 }
 
 /// Fetch a single page of the changelog listing endpoint.
-async fn list_changelog_items_page(
+async fn changelog_items_page_list(
     token: &DevCenterToken,
     query: &str,
     page: u32,
@@ -475,8 +475,8 @@ async fn list_changelog_items_page(
 
 /// Primitive for creating a changelog item.
 ///
-/// Use [`create_changelog_item`] for the guarded, public API.
-async fn post_changelog_item(
+/// Use [`changelog_item_create`] for the guarded, public API.
+async fn changelog_item_post(
     token: &DevCenterToken,
     item: &NewChangelogItem,
     host: Option<&Url>,
@@ -691,7 +691,7 @@ mod test {
             )
         });
 
-        let created = post_changelog_item(&token(), &draft("A title", "Some content"), Some(&addr))
+        let created = changelog_item_post(&token(), &draft("A title", "Some content"), Some(&addr))
             .await
             .unwrap();
 
@@ -728,7 +728,7 @@ mod test {
             )
         });
 
-        let created = post_changelog_item(&token(), &publish("T", "C"), Some(&addr))
+        let created = changelog_item_post(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap();
 
@@ -748,7 +748,7 @@ mod test {
             )
         });
 
-        let error = post_changelog_item(&token(), &publish("T", "C"), Some(&addr))
+        let error = changelog_item_post(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -760,7 +760,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = post_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -772,7 +772,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
 
-        let error = post_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -790,7 +790,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (429, r#"{"error":"Rate limit exceeded"}"#.to_string()));
 
-        let error = post_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -801,7 +801,7 @@ mod test {
     async fn maps_other_statuses_to_unexpected_with_url_and_body() {
         let (addr, _requests) = spawn_router(|_method, _url| (418, "short and stout".to_string()));
 
-        let error = post_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -841,7 +841,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&token(), "A", Some(&addr))
+        let items = changelog_items_find_by_title(&token(), "A", Some(&addr))
             .await
             .unwrap();
 
@@ -887,7 +887,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&token(), "Ruby 3.4.1", Some(&addr))
+        let items = changelog_items_find_by_title(&token(), "Ruby 3.4.1", Some(&addr))
             .await
             .unwrap();
 
@@ -910,7 +910,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = find_changelog_items_by_title(&token(), "anything", Some(&addr))
+        let error = changelog_items_find_by_title(&token(), "anything", Some(&addr))
             .await
             .unwrap_err();
 
@@ -926,7 +926,7 @@ mod test {
             )
         });
 
-        let outcome = create_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let outcome = changelog_item_create(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap();
 
@@ -949,7 +949,7 @@ mod test {
             (401, r#"{"error":"Access denied"}"#.to_string())
         });
 
-        let error = create_changelog_item(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_create(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -972,7 +972,7 @@ mod test {
             ),
         });
 
-        let outcome = create_changelog_item(&token(), &publish("New", "body"), Some(&addr))
+        let outcome = changelog_item_create(&token(), &publish("New", "body"), Some(&addr))
             .await
             .unwrap();
 
@@ -1000,7 +1000,7 @@ mod test {
             ),
         });
 
-        let error = publish_guarding_duplicates_since(
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1029,7 +1029,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1069,7 +1069,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1119,7 +1119,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1163,7 +1163,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1204,7 +1204,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1243,7 +1243,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1266,7 +1266,7 @@ mod test {
             _ => (429, r#"{"error":"Rate limit exceeded"}"#.to_string()),
         });
 
-        let error = publish_guarding_duplicates_since(
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
@@ -1289,7 +1289,7 @@ mod test {
             ),
         });
 
-        let error = publish_guarding_duplicates_since(
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
@@ -1327,7 +1327,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
@@ -1362,7 +1362,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "regenerated body"),
             at("2026-09-20T12:00:00Z"),
@@ -1400,7 +1400,7 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),

@@ -99,7 +99,7 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
         .ruby_stdlib_version()?;
 
     let ChangelogParts { title, content } = jruby_changelog_parts(&args.version, &stdlib_version);
-    let outcome = devcenter::create_changelog_item(
+    let outcome = devcenter::changelog_item_create(
         &devcenter::extract_token(env::vars_os())?,
         &NewChangelogItem {
             title,
