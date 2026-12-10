@@ -66,10 +66,12 @@ impl fmt::Debug for DevCenterToken {
     }
 }
 
-/// Publication state for a new changelog entry.
+/// Publication state.
 #[derive(Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Status {
+    // Creates a draft Changelog entry, creates (or modifies) a staging Article
     Draft,
+    // Creates a published Changelog entry, modifies an existing published Article
     Published,
 }
 

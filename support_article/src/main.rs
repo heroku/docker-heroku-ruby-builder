@@ -37,7 +37,7 @@ enum Command {
     /// Print the generated table HTML.
     Print(PrintArgs),
 
-    /// Create the Dev Center article via the Dev Center private API.
+    /// Publish changes to the Dev Center article via the private API.
     Devcenter(DevcenterArgs),
 }
 
@@ -74,7 +74,7 @@ struct DevcenterArgs {
     #[command(flatten)]
     tables: TableArgs,
 
-    /// Whether to create the entry as an unpublished draft or publish it live.
+    /// Whether to update the live, published article or stage a draft.
     #[arg(long, value_enum)]
     status: Status,
 }
@@ -322,7 +322,7 @@ mod tests {
 
         Commands:
           print      Print the generated table HTML
-          devcenter  Create the Dev Center article via the Dev Center private API
+          devcenter  Publish changes to the Dev Center article via the private API
           help       Print this message or the help of the given subcommand(s)
 
         Options:
