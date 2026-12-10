@@ -651,7 +651,10 @@ pub async fn staging_article_prepare(
     original: &ArticleRead,
     host: Option<Url>,
 ) -> Result<StagingArticle, DevCenterError> {
-    todo!()
+    match staging_article_get(token, original.id, host.clone()).await? {
+        Some(staging) => Ok(staging),
+        None => staging_article_create(token, original.id, original.content(), host).await,
+    }
 }
 
 pub async fn staging_article_update(
@@ -2000,6 +2003,54 @@ mod test {
         assert_eq!(
             request.body,
             r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_returns_the_existing_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":2}"#
+                    .to_string(),
+            )
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_creates_from_the_original_when_missing() {
+        let (addr, requests) = spawn_router(|method, _url| match method {
+            "GET" => (404, "{}".to_string()),
+            _ => (
+                201,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST"]);
+        assert_eq!(requests[1].url, "/api/v1/private/articles/698/staging");
+        assert_eq!(
+            requests[1].body,
+            r#"{"article":{"content":"original body"}}"#
         );
     }
 
