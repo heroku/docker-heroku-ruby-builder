@@ -1,13 +1,13 @@
-use std::{error::Error, io::Write, path::PathBuf};
-
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
-use shared::JRubyVersion;
 use shared::RubyDownloadVersion;
-use shared::devcenter::{NewChangelogItem, Status, create_and_report};
+use shared::devcenter::{NewChangelogItem, Status};
 use shared::github::GitHubTokenArg;
+use shared::{JRubyVersion, devcenter};
+use std::env;
+use std::{error::Error, io::Write, path::PathBuf};
 
 #[derive(Parser, Debug)]
 struct Cli {
@@ -97,16 +97,32 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
     let stdlib_version = jruby_build_properties(&args.version, &args.github.token)
         .await?
         .ruby_stdlib_version()?;
+
     let ChangelogParts { title, content } = jruby_changelog_parts(&args.version, &stdlib_version);
-    create_and_report(
+    let outcome = devcenter::changelog_item_create(
+        &devcenter::extract_token(env::vars_os())?,
         &NewChangelogItem {
             title,
             content,
             status: args.status.clone(),
         },
-        args.summary_file.as_deref(),
+        None,
     )
-    .await
+    .await?;
+
+    // Print to GHA log
+    println!("{outcome}");
+    // Write to workflow summary
+    if let Some(path) = args.summary_file.as_deref() {
+        fs_err::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| {
+                file.write_all(devcenter::changelog_summary(&outcome, None).as_bytes())
+            })?;
+    }
+    Ok(())
 }
 
 #[tokio::main]

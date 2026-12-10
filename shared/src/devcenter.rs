@@ -1,35 +1,21 @@
-//! Create Heroku Dev Center changelog entries via the private API.
+//! Heroku Dev Center private API logic.
 //!
-//! The Dev Center private API exposes `POST /api/v1/private/changelog_items` to
-//! create an entry (from a `title`, `content` Markdown body, and optional
-//! `published` flag) and `GET /api/v1/private/changelog_items` to list existing
-//! entries newest-first (paginated). Both authenticate with HTTP Basic auth
-//! where the password is a Heroku OAuth token belonging to an active *admin* Dev
-//! Center user (an empty username is sent).
-//!
-//! Every entry is created through [`create_changelog_item`] (directly or via
-//! [`create_and_report`]); the underlying POST is private so a caller cannot
-//! bypass the duplicate guard. Creating an entry is not idempotent, so
-//! publishing is protected against duplicates: before each POST it queries
-//! existing entries by title for a matching published entry.
+//! - [`extract_token`] - Extracts Dev Center token from `HEROKU_DEVCENTER_API_TOKEN` environment variable.
+//! - [`changelog_item_create`] - Create a changelog entry.
+//! - [`changelog_summary`] - Summary of the changelog creation for workflow summary.
 
 use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retries_if};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use reqwest::{StatusCode, Url};
-use std::fmt;
-use std::io::Write;
-use std::path::Path;
+use reqwest::{RequestBuilder, Response, StatusCode, Url};
+use std::ffi::OsString;
+use std::fmt::{self, Display};
 use std::time::Duration;
 
-/// Production Dev Center base URL, parsed once and shared by callers of
-/// [`create_changelog_item`] as its `host`.
-pub static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+/// Production Dev Center base URL
+static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://devcenter.heroku.com").expect("internal literal should be a valid URL")
 });
-
-/// The largest page the Dev Center private API will serve (`per_page`), used to
-/// page through title matches in as few requests as possible.
 const MAX_PER_PAGE: u32 = 120;
 
 /// A Heroku Dev Center OAuth token
@@ -43,9 +29,12 @@ pub struct DevCenterToken(String);
 /// Error returned when constructing a [`DevCenterToken`] from invalid input.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum TokenError {
-    /// The provided value was empty (or only whitespace).
-    #[error("Dev Center token cannot be empty")]
+    #[error("HEROKU_DEVCENTER_API_TOKEN cannot be empty")]
     CannotBeEmpty,
+    #[error("HEROKU_DEVCENTER_API_TOKEN is not set")]
+    NotSet,
+    #[error("HEROKU_DEVCENTER_API_TOKEN is not valid UTF-8")]
+    NotValidUtf8,
 }
 
 impl DevCenterToken {
@@ -84,75 +73,47 @@ pub enum Status {
     Published,
 }
 
-/// A changelog entry to create with [`create_changelog_item`].
-///
-/// The [`status`](Self::status) field switches both the entry's end-user
-/// visibility and whether its creation is guarded against duplicates.
-///
-/// ```no_run
-/// use shared::devcenter::{self, DevCenterToken, NewChangelogItem, Status};
-///
-/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let token = DevCenterToken::try_from("heroku-oauth-token")?;
-/// let host = "https://devcenter.heroku.com".parse()?;
-/// let item = NewChangelogItem {
-///     title: "Ruby version 3.4.1 is now available".to_string(),
-///     content: "Details about the release.".to_string(),
-///     status: Status::Draft,
-/// };
-/// devcenter::create_changelog_item(&host, &token, &item).await?;
-/// # Ok(())
-/// # }
-/// ```
+/// A changelog entry to create with [`changelog_item_create`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChangelogItem {
-    /// Short headline, rendered by Dev Center as the entry heading.
     pub title: String,
-    /// Markdown body (without a repeated heading).
     pub content: String,
-    /// Publication state, which switches two coupled behaviors. [`Status::Published`]
-    /// is visible to end users and its creation is guarded against duplicates;
-    /// [`Status::Draft`] is hidden from end users and is created on every call
-    /// without that guard. See [`create_changelog_item`] for the exact rule.
     pub status: Status,
 }
 
-/// The subset of the `201 Created` response body that callers consume.
+/// The subset of the created response body
 ///
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreatedChangelogItem {
     /// The new changelog item's id.
-    pub id: u64,
+    id: u64,
+    /// The entry heading.
+    title: String,
     /// Timestamp the item was published, or `None` when it was created as a draft.
     #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
+    published_at: Option<DateTime<Utc>>,
 }
 
 impl CreatedChangelogItem {
     /// Whether the created item was published (as opposed to left a draft).
     #[must_use]
-    pub fn is_published(&self) -> bool {
+    fn is_published(&self) -> bool {
         self.published_at.is_some()
     }
 }
 
-/// An existing changelog entry as returned by the listing endpoint.
+/// An existing changelog entry item
 ///
 /// Unknown fields in the response are ignored.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ExistingChangelogItem {
-    /// The changelog item's id.
-    pub id: u64,
-    /// The entry heading.
-    pub title: String,
-    /// The Markdown body.
-    pub content: String,
-    /// When the entry was created (the listing is ordered by this, newest first).
-    pub created_at: DateTime<Utc>,
+    id: u64,
+    title: String,
+    created_at: DateTime<Utc>,
     /// When the entry was published, or `None` while it is an unpublished draft.
     #[serde(default)]
-    pub published_at: Option<DateTime<Utc>>,
+    published_at: Option<DateTime<Utc>>,
 }
 
 impl ExistingChangelogItem {
@@ -162,20 +123,18 @@ impl ExistingChangelogItem {
         self.published_at.is_some()
     }
 
-    /// Whether this entry is the same announcement as `item`: the same title
-    /// (ignoring surrounding whitespace) in the same publish state. Content is
-    /// deliberately excluded so a regenerated body cannot slip a second
-    /// customer-visible entry past the duplicate guard.
+    /// Check if published titles match
+    ///
+    /// Used for guarding duplicate changelog publishing
     fn matches(&self, item: &NewChangelogItem) -> bool {
         self.title.trim() == item.title.trim()
             && self.is_published() == (item.status == Status::Published)
     }
 
-    /// Represent this already-existing entry as the result of creating it, used
-    /// when a retried publish discovers the entry its own earlier attempt created.
     fn into_created(self) -> CreatedChangelogItem {
         CreatedChangelogItem {
             id: self.id,
+            title: self.title,
             published_at: self.published_at,
         }
     }
@@ -190,71 +149,105 @@ struct ChangelogItemsPage {
     next_page: Option<u32>,
 }
 
-/// The result of [`create_changelog_item`].
+/// A changelog was created or found
 #[derive(Debug)]
 pub enum CreateOutcome {
-    /// A new entry was created (a draft, a fresh publish, or a publish recovered
-    /// from a retried attempt whose response was lost).
+    /// A new entry was created
     Created(CreatedChangelogItem),
-    /// Publishing was skipped: an existing published entry has the same title.
-    /// Nothing was created.
+    /// Nothing was created. An existing published entry has the same title.
     AlreadyPublished(ExistingChangelogItem),
+}
+
+impl Display for CreateOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CreateOutcome::Created(created) => {
+                write!(
+                    f,
+                    "Created changelog item id={id} ({state})",
+                    id = created.id,
+                    state = if created.is_published() {
+                        "published"
+                    } else {
+                        "draft"
+                    },
+                )
+            }
+            CreateOutcome::AlreadyPublished(existing) => {
+                write!(
+                    f,
+                    "Matching changelog item already published id={id} ({title:?}); nothing to create",
+                    id = existing.id,
+                    title = existing.title,
+                )
+            }
+        }
+    }
 }
 
 /// Errors that can occur while creating or listing changelog items.
 #[derive(Debug, thiserror::Error)]
 pub enum DevCenterError {
-    /// The request could not be built or sent, or the response could not be read.
     #[error("Failed to reach Dev Center: {0}")]
     Transport(reqwest::Error),
 
-    /// `401 Unauthorized` -- the token is missing, invalid, or not an admin.
     #[error(
         "Dev Center denied access (401). Is HEROKU_DEVCENTER_API_TOKEN a valid, active admin Dev Center token?"
     )]
     AccessDenied,
 
-    /// `422 Unprocessable Entity` -- Dev Center rejected the changelog fields.
-    #[error("Dev Center rejected the changelog (422): {body}")]
-    Validation {
-        /// The raw response body describing the validation failure.
-        body: String,
-    },
-
-    /// `429 Too Many Requests` -- the private-API rate limit (60/min, 600/hour) was hit.
     #[error("Dev Center rate limit exceeded (429). Try again shortly.")]
     RateLimited,
 
     /// Any other non-success status.
-    #[error("Unexpected Dev Center response {status}: {body}")]
-    Unexpected {
-        /// The HTTP status returned.
-        status: StatusCode,
-        /// The raw response body.
-        body: String,
-    },
+    #[error(
+        "Unexpected Dev Center response {status} from {url}: {body}",
+        status = .0.status(),
+        url = .0.url(),
+        body = .0.body()
+    )]
+    Unexpected(StatusUnexpected),
 
-    /// A publish POST was accepted but Dev Center left the entry an unpublished
-    /// draft, so the publish did not take effect and the entry is not visible.
     #[error(
         "Dev Center accepted the publish but left changelog item {id} an unpublished draft; the publish did not take effect."
     )]
-    PublishedAsDraft {
-        /// The id of the created-but-unpublished entry.
-        id: u64,
-    },
+    PublishedAsDraft { id: u64 },
+}
+
+/// A non-success Dev Center response
+#[derive(Debug)]
+pub struct StatusUnexpected {
+    url: Url,
+    body: String,
+    status: StatusCode,
+}
+
+impl StatusUnexpected {
+    /// The requested URL.
+    #[must_use]
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+
+    /// The raw response body.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// The HTTP status returned.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
 }
 
 impl DevCenterError {
-    /// Whether retrying the request could plausibly succeed. Transport blips, rate
-    /// limiting, and server errors are transient; auth and validation failures are not.
     fn is_retryable(&self) -> bool {
         match self {
             DevCenterError::Transport(_) | DevCenterError::RateLimited => true,
-            DevCenterError::Unexpected { status, .. } => status.is_server_error(),
-            DevCenterError::AccessDenied
-            | DevCenterError::Validation { .. }
-            | DevCenterError::PublishedAsDraft { .. } => false,
+            DevCenterError::Unexpected(response) => response.status().is_server_error(),
+            DevCenterError::AccessDenied | DevCenterError::PublishedAsDraft { .. } => false,
         }
     }
 }
@@ -268,14 +261,11 @@ struct RequestBody<'a> {
 struct Fields<'a> {
     title: &'a str,
     content: &'a str,
-    // Absent => draft. `"true"` => publish now (the Dev Center model treats
-    // `"1"`/`"true"` as publish and anything else as a draft).
+    // None => draft. `"true"` => publish now (the Dev Center model treats `"1"`/`"true"` as publish and anything else as a draft).
     #[serde(skip_serializing_if = "Option::is_none")]
     published: Option<&'static str>,
 }
 
-/// The shared HTTP client. `reqwest::Client` is internally reference-counted, so
-/// cloning this one instance is cheap.
 fn client() -> reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
@@ -289,165 +279,63 @@ fn client() -> reqwest::Client {
 
 /// Create a changelog entry, refusing to publish a duplicate.
 ///
-/// `host` is the Dev Center base URL (e.g. `https://devcenter.heroku.com`).
-/// Exposed for testing.
+/// A **publish** (`NewChangelogItem.status == Status::Published`) first queries existing entries
+/// whose title matches:
 ///
-/// A **draft** (`NewChangelogItem.status == Status::Draft`) is always created (duplicate
-/// drafts are harmless), which doubles as a check that the API and token work.
-/// Only transient failures are retried.
-///
-/// A **publish** (`NewChangelogItem.status == Status::Published`) first queries existing
-/// entries whose title contains `item`'s title for one matching it (ignoring
-/// surrounding whitespace) and publish state:
-///
-/// - If a pre-existing match is found, returns
-///   [`AlreadyPublished`](CreateOutcome::AlreadyPublished) **without creating
-///   anything**.
-/// - Otherwise it POSTs, retrying transient failures. Because the POST is not
-///   idempotent, each retry re-scans first: a match created at/after the call
-///   began is treated as a previous attempt's success and returned as
-///   [`Created`](CreateOutcome::Created) rather than posted again.
+/// - If a pre-existing match is found, returns [`AlreadyPublished`](CreateOutcome::AlreadyPublished)
+///   without creating anything.
+/// - Otherwise it POSTs, retrying transient failures with a duplicate re-scan.
 ///
 /// # Errors
 ///
-/// Returns [`DevCenterError`] on transport failure or a non-2xx response (see the
-/// variants). A failed duplicate scan fails closed: the entry is not published.
-///
-/// # Examples
-///
-/// ```no_run
-/// use shared::devcenter::{self, CreateOutcome, DevCenterToken, NewChangelogItem, Status};
-///
-/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let token = DevCenterToken::try_from("heroku-oauth-token")?;
-/// let host = "https://devcenter.heroku.com".parse()?;
-/// let item = NewChangelogItem {
-///     title: "Ruby version 3.4.1 is now available".to_string(),
-///     content: "Details about the release.".to_string(),
-///     status: Status::Draft,
-/// };
-/// match devcenter::create_changelog_item(&host, &token, &item).await? {
-///     CreateOutcome::Created(created) => println!("created id={}", created.id),
-///     CreateOutcome::AlreadyPublished(existing) => {
-///         println!("already published id={}", existing.id)
-///     }
-/// }
-/// # Ok(())
-/// # }
-/// ```
-pub async fn create_changelog_item(
-    host: &Url,
+/// Returns [`DevCenterError`] on transport failure or a non-2xx response (see the variants).
+pub async fn changelog_item_create(
     token: &DevCenterToken,
     item: &NewChangelogItem,
+    host: Option<&Url>,
 ) -> Result<CreateOutcome, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     if item.status == Status::Published {
-        publish_guarding_duplicates_since(host, token, item, Utc::now()).await
+        changelog_item_publish_guarding_duplicates_since(token, item, Utc::now(), Some(host)).await
     } else {
-        // Allow duplicate draft posts for testing against the live server. They do not
-        // show up to customers, but will create real database entries.
+        // Allow duplicate draft posts for testing against the live server. They do not show up to customers,
+        // but will create real database entries.
         let created = with_retries_if(DevCenterError::is_retryable, || {
-            post_changelog_item(host, token, item)
+            changelog_item_post_no_retry(token, item, Some(host))
         })
         .await?;
         Ok(CreateOutcome::Created(created))
     }
 }
 
-/// Parse `HEROKU_DEVCENTER_API_TOKEN`'s raw value, distinguishing unset,
-/// non-UTF-8, and empty/whitespace-only values in the error message.
-fn token_from_env(
-    value: Option<std::ffi::OsString>,
-) -> Result<DevCenterToken, Box<dyn std::error::Error>> {
-    let value = value.ok_or_else(|| String::from("HEROKU_DEVCENTER_API_TOKEN is not set"))?;
-    let value = value
-        .into_string()
-        .map_err(|_| String::from("HEROKU_DEVCENTER_API_TOKEN is not valid UTF-8"))?;
-    Ok(DevCenterToken::try_from(value.as_str())?)
-}
-
-/// Create `item` against [`DEVCENTER_HOST`] using the token from the
-/// `HEROKU_DEVCENTER_API_TOKEN` environment variable, reporting the outcome.
-///
-/// A newly created entry is printed to stdout as success. An existing published
-/// entry with the same title is also success: publishing is idempotent, so a
-/// re-run that finds its earlier changelog leaves it untouched rather than failing.
-///
-/// When `summary_path` is `Some`, a Markdown summary linking to the entry is also
-/// appended there (typically a build's `$GITHUB_STEP_SUMMARY`). Failing to write
-/// it is logged but does not fail the command, since the entry already exists.
-///
-/// # Errors
-///
-/// Returns an error when `HEROKU_DEVCENTER_API_TOKEN` is unset, when its value
-/// is not a usable token, or when the Dev Center API call fails.
-pub async fn create_and_report(
-    item: &NewChangelogItem,
-    summary_path: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let token = token_from_env(std::env::var_os("HEROKU_DEVCENTER_API_TOKEN"))?;
-    let outcome = create_changelog_item(&DEVCENTER_HOST, &token, item).await?;
-
-    if let Err(error) =
-        write_changelog_summary(summary_path, &outcome, &item.title, &DEVCENTER_HOST)
+/// Extracts `HEROKU_DEVCENTER_API_TOKEN` from the injected environment
+pub fn extract_token(
+    values: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<DevCenterToken, TokenError> {
+    if let Some(value) = values
+        .into_iter()
+        .find_map(|(key, value)| (key == "HEROKU_DEVCENTER_API_TOKEN").then_some(value))
     {
-        eprintln!("Warning: failed to write changelog summary: {error}");
-    }
-
-    report_outcome(outcome)
-}
-
-/// Turn a [`CreateOutcome`] into a process result.
-///
-/// Both variants are success. A newly created entry is printed; an
-/// [`AlreadyPublished`](CreateOutcome::AlreadyPublished) match means a matching
-/// entry already exists, so publishing is an idempotent no-op -- a re-run of a
-/// build for an already-announced version finds its earlier changelog and leaves
-/// it untouched.
-fn report_outcome(outcome: CreateOutcome) -> Result<(), Box<dyn std::error::Error>> {
-    match outcome {
-        CreateOutcome::Created(created) => {
-            println!(
-                "Created changelog item id={id} ({state})",
-                id = created.id,
-                state = if created.is_published() {
-                    "published"
-                } else {
-                    "draft"
-                },
-            );
-            Ok(())
-        }
-        CreateOutcome::AlreadyPublished(existing) => {
-            println!(
-                "Matching changelog item already published id={id} ({title:?}); nothing to create",
-                id = existing.id,
-                title = existing.title,
-            );
-            Ok(())
-        }
+        let value = value.into_string().map_err(|_| TokenError::NotValidUtf8)?;
+        Ok(DevCenterToken::try_from(value.as_str())?)
+    } else {
+        Err(TokenError::NotSet)
     }
 }
 
-/// The public Dev Center URL for the changelog entry with `id`, e.g.
-/// `https://devcenter.heroku.com/changelog-items/3820`. A draft's URL only
-/// renders for a logged-in Dev Center admin until the entry is published.
-fn changelog_item_url(host: &Url, id: u64) -> Url {
+fn changelog_item_url(id: u64, host: Option<&Url>) -> Url {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
     url.set_path(&format!("/changelog-items/{id}"));
     url
 }
 
-/// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`, naming
-/// the entry and its bare (auto-linked) Dev Center URL.
-///
-/// `item_title` is the title that was submitted, used for a freshly
-/// [`Created`](CreateOutcome::Created) entry (whose API response carries no
-/// title); an [`AlreadyPublished`](CreateOutcome::AlreadyPublished) match instead
-/// reports the existing entry's own title.
-fn changelog_summary(outcome: &CreateOutcome, item_title: &str, host: &Url) -> String {
+/// A Markdown summary of `outcome` for a build's `$GITHUB_STEP_SUMMARY`
+pub fn changelog_summary(outcome: &CreateOutcome, host: Option<&Url>) -> String {
     let line = match outcome {
         CreateOutcome::Created(created) => {
-            let url = changelog_item_url(host, created.id);
+            let item_title = created.title.trim();
+            let url = changelog_item_url(created.id, host);
             if created.is_published() {
                 format!("📣 Published: {item_title} {url}")
             } else {
@@ -455,7 +343,7 @@ fn changelog_summary(outcome: &CreateOutcome, item_title: &str, host: &Url) -> S
             }
         }
         CreateOutcome::AlreadyPublished(existing) => {
-            let url = changelog_item_url(host, existing.id);
+            let url = changelog_item_url(existing.id, host);
             let title = existing.title.trim();
             format!("✅ Already published — no new entry created: {title} {url}")
         }
@@ -463,48 +351,25 @@ fn changelog_summary(outcome: &CreateOutcome, item_title: &str, host: &Url) -> S
     format!("### Dev Center changelog\n\n{line}\n")
 }
 
-/// Append the [`changelog_summary`] for `outcome` to the file at `path` (creating
-/// it if absent), or do nothing when `path` is `None` so callers can forward an
-/// optional `--summary-file` argument directly. Intended for a build's
-/// `$GITHUB_STEP_SUMMARY`.
-fn write_changelog_summary(
-    path: Option<&Path>,
-    outcome: &CreateOutcome,
-    item_title: &str,
-    host: &Url,
-) -> std::io::Result<()> {
-    let Some(path) = path else { return Ok(()) };
-    let markdown = changelog_summary(outcome, item_title, host);
-    fs_err::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(markdown.as_bytes()))
-}
-
 /// Fetch existing changelog entries whose title contains `title`, newest first.
-///
-/// Filtering happens server-side via the listing endpoint's `query` param, so
-/// only title matches are returned rather than the entire changelog. The
-/// listing's own order is not trusted: the collected entries are sorted, so a
-/// reordered or pinned entry cannot hide a match behind an older one. Paging
-/// continues until the listing ends. Each page request is retried on failure.
 ///
 /// # Errors
 ///
-/// Returns [`DevCenterError`] on transport failure or a non-2xx response.
-async fn find_changelog_items_by_title(
-    host: &Url,
+/// Returns [`DevCenterError`] on transport failure or a non-2xx response (after retries).
+async fn changelog_items_find_by_title(
     token: &DevCenterToken,
     title: &str,
+    host: Option<&Url>,
 ) -> Result<Vec<ExistingChangelogItem>, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut items = Vec::new();
     let mut page = 1;
 
     loop {
-        let ChangelogItemsPage { results, next_page } =
-            with_retries(|| list_changelog_items_page(host, token, title, page, MAX_PER_PAGE))
-                .await?;
+        let ChangelogItemsPage { results, next_page } = with_retries(|| {
+            changelog_items_page_list(token, title, page, MAX_PER_PAGE, Some(host))
+        })
+        .await?;
 
         items.extend(results);
 
@@ -519,24 +384,19 @@ async fn find_changelog_items_by_title(
 }
 
 /// Publish `item`, guarding against duplicates relative to `started_at`.
-///
-/// Split out from [`create_changelog_item`] so `started_at` -- the boundary
-/// separating a pre-existing duplicate from this call's own (possibly retried)
-/// creation -- can be supplied deterministically in tests.
-async fn publish_guarding_duplicates_since(
-    host: &Url,
+async fn changelog_item_publish_guarding_duplicates_since(
     token: &DevCenterToken,
     item: &NewChangelogItem,
     started_at: DateTime<Utc>,
+    host: Option<&Url>,
 ) -> Result<CreateOutcome, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut attempts: u8 = 0;
     let mut posted = false;
     loop {
         attempts += 1;
 
-        // Fails closed: the `?` means a scan error returns without POSTing, so a
-        // failed scan can never let a duplicate publish through.
-        let candidates = find_changelog_items_by_title(host, token, &item.title).await?;
+        let candidates = changelog_items_find_by_title(token, &item.title, Some(host)).await?;
 
         let mut preexisting = None;
         for candidate in candidates {
@@ -551,9 +411,8 @@ async fn publish_guarding_duplicates_since(
             return Ok(CreateOutcome::AlreadyPublished(existing));
         }
 
-        match post_changelog_item(host, token, item).await {
-            // A publish that comes back unpublished is an invisible draft, not a
-            // success; retrying would POST a duplicate, so fail hard instead.
+        match changelog_item_post_no_retry(token, item, Some(host)).await {
+            // Retrying would POST a duplicate. Fail hard instead.
             Ok(created) if !created.is_published() => {
                 return Err(DevCenterError::PublishedAsDraft { id: created.id });
             }
@@ -567,27 +426,44 @@ async fn publish_guarding_duplicates_since(
     }
 }
 
-/// Read a response body for use in an error message, substituting a sentinel
-/// when the body itself cannot be read (so the failure is never silent/blank).
-async fn error_body(response: reqwest::Response) -> String {
-    response
-        .text()
+async fn send(token: &DevCenterToken, request: RequestBuilder) -> Result<Response, DevCenterError> {
+    request
+        .basic_auth("", Some(token.as_str()))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
         .await
-        .unwrap_or_else(|err| format!("<failed to read response body: {err}>"))
+        .map_err(DevCenterError::Transport)
+}
+
+async fn check_status(
+    response: Response,
+    ok_codes: &[StatusCode],
+) -> Result<Response, DevCenterError> {
+    let status = response.status();
+    match status {
+        _ if ok_codes.contains(&status) => Ok(response),
+        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
+        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
+        _ => Err(DevCenterError::Unexpected(StatusUnexpected {
+            url: response.url().clone(),
+            body: response
+                .text()
+                .await
+                .unwrap_or_else(|err| format!("<failed to read response body: {err}>")),
+            status,
+        })),
+    }
 }
 
 /// Fetch a single page of the changelog listing endpoint.
-///
-/// The endpoint tends to return entries newest first (`created_at` descending),
-/// but the private API does not guarantee that order, so callers must not rely
-/// on it. [`find_changelog_items_by_title`] sorts defensively instead.
-async fn list_changelog_items_page(
-    host: &Url,
+async fn changelog_items_page_list(
     token: &DevCenterToken,
     query: &str,
     page: u32,
     per_page: u32,
+    host: Option<&Url>,
 ) -> Result<ChangelogItemsPage, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
     url.set_path("/api/v1/private/changelog_items");
     url.query_pairs_mut()
@@ -595,38 +471,24 @@ async fn list_changelog_items_page(
         .append_pair("page", &page.to_string())
         .append_pair("per_page", &per_page.to_string());
 
-    let response = client()
-        .get(url)
-        .basic_auth("", Some(token.as_str()))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(DevCenterError::Transport)?;
+    let response = send(token, client().get(url)).await?;
 
-    let status = response.status();
-    match status {
-        StatusCode::OK => response
-            .json::<ChangelogItemsPage>()
-            .await
-            .map_err(DevCenterError::Transport),
-        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
-        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected {
-            status,
-            body: error_body(response).await,
-        }),
-    }
+    check_status(response, &[StatusCode::OK])
+        .await?
+        .json::<ChangelogItemsPage>()
+        .await
+        .map_err(DevCenterError::Transport)
 }
 
-/// POST a changelog item to `{host}/api/v1/private/changelog_items`.
+/// Primitive for creating a changelog item.
 ///
-/// Private on purpose: publishing must go through [`create_changelog_item`] so it
-/// cannot skip the duplicate guard.
-async fn post_changelog_item(
-    host: &Url,
+/// Use [`changelog_item_create`] for the guarded, public API.
+async fn changelog_item_post_no_retry(
     token: &DevCenterToken,
     item: &NewChangelogItem,
+    host: Option<&Url>,
 ) -> Result<CreatedChangelogItem, DevCenterError> {
+    let host = host.unwrap_or(&DEVCENTER_HOST);
     let mut url = host.clone();
     url.set_path("/api/v1/private/changelog_items");
     let body = RequestBody {
@@ -637,31 +499,12 @@ async fn post_changelog_item(
         },
     };
 
-    let response = client()
-        .post(url)
-        .basic_auth("", Some(token.as_str()))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .json(&body)
-        .send()
+    let response = send(token, client().post(url).json(&body)).await?;
+    check_status(response, &[StatusCode::CREATED, StatusCode::OK])
+        .await?
+        .json::<CreatedChangelogItem>()
         .await
-        .map_err(DevCenterError::Transport)?;
-
-    let status = response.status();
-    match status {
-        StatusCode::CREATED | StatusCode::OK => response
-            .json::<CreatedChangelogItem>()
-            .await
-            .map_err(DevCenterError::Transport),
-        StatusCode::UNAUTHORIZED => Err(DevCenterError::AccessDenied),
-        StatusCode::UNPROCESSABLE_ENTITY => Err(DevCenterError::Validation {
-            body: error_body(response).await,
-        }),
-        StatusCode::TOO_MANY_REQUESTS => Err(DevCenterError::RateLimited),
-        _ => Err(DevCenterError::Unexpected {
-            status,
-            body: error_body(response).await,
-        }),
-    }
+        .map_err(DevCenterError::Transport)
 }
 
 #[cfg(test)]
@@ -772,55 +615,46 @@ mod test {
         ));
     }
 
-    #[test]
-    fn token_from_env_errors_when_unset() {
-        let error = token_from_env(None).unwrap_err();
-        assert!(error.to_string().contains("is not set"));
+    fn token_env(value: impl Into<OsString>) -> Vec<(OsString, OsString)> {
+        vec![
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("HEROKU_DEVCENTER_API_TOKEN"), value.into()),
+        ]
     }
 
     #[test]
-    fn token_from_env_rejects_empty_or_whitespace() {
+    fn extract_token_errors_when_unset() {
+        let env = vec![(OsString::from("PATH"), OsString::from("/usr/bin"))];
+        assert_eq!(extract_token(env).unwrap_err(), TokenError::NotSet);
+    }
+
+    #[test]
+    fn extract_token_rejects_empty_or_whitespace() {
         for value in ["", "   "] {
-            let error = token_from_env(Some(std::ffi::OsString::from(value))).unwrap_err();
-            assert!(
-                error.to_string().contains("cannot be empty"),
-                "value {value:?} produced: {error}"
+            assert_eq!(
+                extract_token(token_env(value)).unwrap_err(),
+                TokenError::CannotBeEmpty,
+                "value {value:?}"
             );
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn token_from_env_errors_on_non_utf8() {
+    fn extract_token_errors_on_non_utf8() {
         use std::os::unix::ffi::OsStringExt;
 
-        let value = std::ffi::OsString::from_vec(vec![0xff, 0xff]);
-        let error = token_from_env(Some(value)).unwrap_err();
-        assert!(error.to_string().contains("not valid UTF-8"));
+        let value = OsString::from_vec(vec![0xff, 0xff]);
+        assert_eq!(
+            extract_token(token_env(value)).unwrap_err(),
+            TokenError::NotValidUtf8
+        );
     }
 
     #[test]
-    fn token_from_env_accepts_a_valid_value() {
-        let token = token_from_env(Some(std::ffi::OsString::from("secret-token"))).unwrap();
+    fn extract_token_accepts_a_valid_value() {
+        let token = extract_token(token_env("secret-token")).unwrap();
         assert_eq!(token.as_str(), "secret-token");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn token_from_env_failure_modes_are_distinguishable() {
-        use std::os::unix::ffi::OsStringExt;
-
-        let unset = token_from_env(None).unwrap_err().to_string();
-        let empty = token_from_env(Some(std::ffi::OsString::from("   ")))
-            .unwrap_err()
-            .to_string();
-        let non_utf8 = token_from_env(Some(std::ffi::OsString::from_vec(vec![0xff, 0xff])))
-            .unwrap_err()
-            .to_string();
-
-        assert_ne!(unset, empty);
-        assert_ne!(unset, non_utf8);
-        assert_ne!(empty, non_utf8);
     }
 
     #[test]
@@ -840,12 +674,17 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn posts_a_draft_and_parses_the_response() {
-        let (addr, requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":42,"published_at":null}"#.to_string()));
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":42,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            )
+        });
 
-        let created = post_changelog_item(&addr, &token(), &draft("A title", "Some content"))
-            .await
-            .unwrap();
+        let created =
+            changelog_item_post_no_retry(&token(), &draft("A title", "Some content"), Some(&addr))
+                .await
+                .unwrap();
 
         assert_eq!(created.id, 42);
         assert!(!created.is_published());
@@ -875,11 +714,12 @@ mod test {
         let (addr, requests) = spawn_router(|_method, _url| {
             (
                 201,
-                r#"{"id":7,"published_at":"2026-09-15T00:00:00Z"}"#.to_string(),
+                r#"{"id":7,"title":"Ruby 3.4.1","published_at":"2026-09-15T00:00:00Z"}"#
+                    .to_string(),
             )
         });
 
-        let created = post_changelog_item(&addr, &token(), &publish("T", "C"))
+        let created = changelog_item_post_no_retry(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap();
 
@@ -892,10 +732,14 @@ mod test {
     async fn created_response_rejects_a_blank_published_at() {
         // The API sends `null` or a real timestamp; a blank string is malformed
         // and must not be read as "published".
-        let (addr, _requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":1,"published_at":""}"#.to_string()));
+        let (addr, _requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":1,"title":"Ruby 3.4.1","published_at":""}"#.to_string(),
+            )
+        });
 
-        let error = post_changelog_item(&addr, &token(), &publish("T", "C"))
+        let error = changelog_item_post_no_retry(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -907,7 +751,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = post_changelog_item(&addr, &token(), &draft("t", "c"))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -915,17 +759,20 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn maps_422_and_preserves_body() {
+    async fn maps_422_to_unexpected_and_preserves_body() {
         let (addr, _requests) =
             spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
 
-        let error = post_changelog_item(&addr, &token(), &draft("t", "c"))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
         match error {
-            DevCenterError::Validation { body } => assert!(body.contains("can't be blank")),
-            other => panic!("expected Validation, got {other:?}"),
+            DevCenterError::Unexpected(response) => {
+                assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(response.body().contains("can't be blank"));
+            }
+            other => panic!("expected Unexpected, got {other:?}"),
         }
     }
 
@@ -934,11 +781,34 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (429, r#"{"error":"Rate limit exceeded"}"#.to_string()));
 
-        let error = post_changelog_item(&addr, &token(), &draft("t", "c"))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
         assert!(matches!(error, DevCenterError::RateLimited));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn maps_other_statuses_to_unexpected_with_url_and_body() {
+        let (addr, _requests) = spawn_router(|_method, _url| (418, "short and stout".to_string()));
+
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::IM_A_TEAPOT);
+        assert_eq!(response.url().path(), "/api/v1/private/changelog_items");
+        assert_eq!(response.body(), "short and stout");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Unexpected Dev Center response 418 I'm a teapot from {}: short and stout",
+                response.url()
+            )
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -962,7 +832,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&addr, &token(), "A")
+        let items = changelog_items_find_by_title(&token(), "A", Some(&addr))
             .await
             .unwrap();
 
@@ -1008,7 +878,7 @@ mod test {
             }
         });
 
-        let items = find_changelog_items_by_title(&addr, &token(), "Ruby 3.4.1")
+        let items = changelog_items_find_by_title(&token(), "Ruby 3.4.1", Some(&addr))
             .await
             .unwrap();
 
@@ -1031,7 +901,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = find_changelog_items_by_title(&addr, &token(), "anything")
+        let error = changelog_items_find_by_title(&token(), "anything", Some(&addr))
             .await
             .unwrap_err();
 
@@ -1040,10 +910,14 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn draft_creation_creates_without_scanning() {
-        let (addr, requests) =
-            spawn_router(|_method, _url| (201, r#"{"id":99,"published_at":null}"#.to_string()));
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":99,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            )
+        });
 
-        let outcome = create_changelog_item(&addr, &token(), &draft("t", "c"))
+        let outcome = changelog_item_create(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap();
 
@@ -1066,7 +940,7 @@ mod test {
             (401, r#"{"error":"Access denied"}"#.to_string())
         });
 
-        let error = create_changelog_item(&addr, &token(), &draft("t", "c"))
+        let error = changelog_item_create(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -1084,11 +958,12 @@ mod test {
             "GET" => (200, r#"{"results":[],"next_page":null}"#.to_string()),
             _ => (
                 201,
-                r#"{"id":100,"published_at":"2026-09-21T00:00:00Z"}"#.to_string(),
+                r#"{"id":100,"title":"Ruby 3.4.1","published_at":"2026-09-21T00:00:00Z"}"#
+                    .to_string(),
             ),
         });
 
-        let outcome = create_changelog_item(&addr, &token(), &publish("New", "body"))
+        let outcome = changelog_item_create(&token(), &publish("New", "body"), Some(&addr))
             .await
             .unwrap();
 
@@ -1110,14 +985,17 @@ mod test {
         // publish silently did not take effect.
         let (addr, _requests) = spawn_router(|method, _url| match method {
             "GET" => (200, r#"{"results":[],"next_page":null}"#.to_string()),
-            _ => (201, r#"{"id":55,"published_at":null}"#.to_string()),
+            _ => (
+                201,
+                r#"{"id":55,"title":"Ruby 3.4.1","published_at":null}"#.to_string(),
+            ),
         });
 
-        let error = publish_guarding_duplicates_since(
-            &addr,
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1142,11 +1020,11 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1176,16 +1054,17 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":99,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":99,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1209,7 +1088,8 @@ mod test {
             if method != "GET" {
                 return (
                     201,
-                    r#"{"id":99,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":99,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 );
             }
             if url.contains("page=1&") {
@@ -1230,11 +1110,11 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1274,11 +1154,11 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1315,11 +1195,11 @@ mod test {
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1348,16 +1228,17 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":88,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":88,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1376,11 +1257,11 @@ mod test {
             _ => (429, r#"{"error":"Rate limit exceeded"}"#.to_string()),
         });
 
-        let error = publish_guarding_duplicates_since(
-            &addr,
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1394,15 +1275,16 @@ mod test {
             "GET" => (401, r#"{"error":"Access denied"}"#.to_string()),
             _ => (
                 201,
-                r#"{"id":1,"published_at":"2026-09-20T00:00:00Z"}"#.to_string(),
+                r#"{"id":1,"title":"Ruby 3.4.1","published_at":"2026-09-20T00:00:00Z"}"#
+                    .to_string(),
             ),
         });
 
-        let error = publish_guarding_duplicates_since(
-            &addr,
+        let error = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("t", "c"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap_err();
@@ -1430,16 +1312,17 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":9,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":9,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1464,16 +1347,17 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":100,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":100,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "regenerated body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1501,16 +1385,17 @@ mod test {
             } else {
                 (
                     201,
-                    r#"{"id":101,"published_at":"2026-09-20T12:30:00Z"}"#.to_string(),
+                    r#"{"id":101,"title":"Ruby 3.4.1","published_at":"2026-09-20T12:30:00Z"}"#
+                        .to_string(),
                 )
             }
         });
 
-        let outcome = publish_guarding_duplicates_since(
-            &addr,
+        let outcome = changelog_item_publish_guarding_duplicates_since(
             &token(),
             &publish("Ruby 3.4.1", "body"),
             at("2026-09-20T12:00:00Z"),
+            Some(&addr),
         )
         .await
         .unwrap();
@@ -1529,7 +1414,7 @@ mod test {
     #[test]
     fn changelog_item_url_points_at_the_item_path() {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let url = changelog_item_url(&host, 3820);
+        let url = changelog_item_url(3820, Some(&host));
         assert_eq!(
             url.as_str(),
             "https://devcenter.heroku.com/changelog-items/3820"
@@ -1541,10 +1426,11 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 3820,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, "Ruby version 3.4.1 is now available", &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(
             summary.contains(
@@ -1563,10 +1449,11 @@ mod test {
         let host = parse_url("https://devcenter.heroku.com").unwrap();
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 77,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: None,
         });
 
-        let summary = changelog_summary(&outcome, "Ruby version 3.4.1 is now available", &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(summary.contains("Drafted"), "summary: {summary}");
         assert!(
@@ -1587,12 +1474,11 @@ mod test {
         let outcome = CreateOutcome::AlreadyPublished(ExistingChangelogItem {
             id: 5,
             title: "  Ruby version 3.4.1 is now available\n".to_string(),
-            content: "body".to_string(),
             created_at: at("2026-09-20T00:00:00Z"),
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
 
-        let summary = changelog_summary(&outcome, "ignored fallback title", &host);
+        let summary = changelog_summary(&outcome, Some(&host));
 
         assert!(summary.contains("Already published"), "summary: {summary}");
         assert!(
@@ -1601,73 +1487,45 @@ mod test {
             ),
             "summary should use the existing entry's trimmed title: {summary}"
         );
-        assert!(
-            !summary.contains("ignored fallback title"),
-            "an existing match reports its own title, not the submitted one: {summary}"
-        );
     }
 
     #[test]
-    fn write_changelog_summary_creates_and_appends_to_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("step-summary.md");
-        let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let outcome = CreateOutcome::Created(CreatedChangelogItem {
-            id: 3820,
-            published_at: Some(at("2026-09-21T00:00:00Z")),
-        });
-
-        write_changelog_summary(
-            Some(&path),
-            &outcome,
-            "Ruby version 3.4.1 is now available",
-            &host,
-        )
-        .unwrap();
-
-        let contents = fs_err::read_to_string(&path).unwrap();
-        assert!(
-            contents.contains(
-                "📣 Published: Ruby version 3.4.1 is now available https://devcenter.heroku.com/changelog-items/3820"
-            ),
-            "contents: {contents}"
-        );
-    }
-
-    #[test]
-    fn write_changelog_summary_none_is_a_noop() {
-        let host = parse_url("https://devcenter.heroku.com").unwrap();
-        let outcome = CreateOutcome::Created(CreatedChangelogItem {
-            id: 1,
-            published_at: None,
-        });
-
-        write_changelog_summary(None, &outcome, "unused", &host).unwrap();
-    }
-
-    #[test]
-    fn already_published_is_reported_as_success() {
+    fn displays_already_published_with_id_and_title() {
         let outcome = CreateOutcome::AlreadyPublished(ExistingChangelogItem {
             id: 5,
             title: "Ruby 3.4.1".to_string(),
-            content: "body".to_string(),
             created_at: at("2026-09-20T00:00:00Z"),
             published_at: Some(at("2026-09-20T00:00:00Z")),
         });
 
-        assert!(
-            report_outcome(outcome).is_ok(),
-            "finding a matching publish is the idempotent outcome of a re-run, not a failure"
+        assert_eq!(
+            outcome.to_string(),
+            "Matching changelog item already published id=5 (\"Ruby 3.4.1\"); nothing to create"
         );
     }
 
     #[test]
-    fn a_created_entry_is_reported_as_success() {
+    fn displays_created_published_entry() {
         let outcome = CreateOutcome::Created(CreatedChangelogItem {
             id: 100,
+            title: "Ruby version 3.4.1 is now available".to_string(),
             published_at: Some(at("2026-09-21T00:00:00Z")),
         });
 
-        assert!(report_outcome(outcome).is_ok());
+        assert_eq!(
+            outcome.to_string(),
+            "Created changelog item id=100 (published)"
+        );
+    }
+
+    #[test]
+    fn displays_created_draft_entry() {
+        let outcome = CreateOutcome::Created(CreatedChangelogItem {
+            id: 101,
+            title: "Ruby version 3.4.1 is now available".to_string(),
+            published_at: None,
+        });
+
+        assert_eq!(outcome.to_string(), "Created changelog item id=101 (draft)");
     }
 }
