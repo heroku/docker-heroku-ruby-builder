@@ -660,7 +660,21 @@ pub async fn staging_article_update(
     content: &str,
     host: Option<Url>,
 ) -> Result<StagingArticle, DevCenterError> {
-    todo!()
+    let url = staging.original_id.staging_url(host);
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().put(url.clone()).json(&body)).await?;
+
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<StagingArticle>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
 }
 
 async fn staging_article_get(
@@ -1944,6 +1958,49 @@ mod test {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(response.body().contains("already has a staging article"));
         assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_update_puts_only_content_and_parses_the_new_versions_count() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":3}"#
+                    .to_string(),
+            )
+        });
+        let staging = StagingArticle {
+            id: ArticleId(1234),
+            original_id: ArticleId(698),
+            staged_from_version: 41,
+            versions_count: 2,
+        };
+
+        let updated =
+            staging_article_update(&token(), staging, "Supported\r\n\r\nRuby 3.4", Some(addr))
+                .await
+                .unwrap();
+
+        assert_eq!(updated.id, ArticleId(1234));
+        assert_eq!(updated.versions_count, 3);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
