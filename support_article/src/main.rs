@@ -332,6 +332,33 @@ mod tests {
     }
 
     #[test]
+    fn get_print_help_devcenter() {
+        insta::assert_snapshot!(shared::help(Cli::command(), &["devcenter"]), @r"
+        Publish changes to the Dev Center article via the private API
+
+        Usage: support_article devcenter [OPTIONS] --gh-token <TOKEN> --status <STATUS> --devcenter-token <TOKEN>
+
+        Options:
+              --gh-token <TOKEN>
+                  GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
+              --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR>
+                  Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1` [default: 3.1]
+              --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
+                  Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4` [default: 9.4]
+              --ruby-inventory <RUBY_INVENTORY>
+                  Path to the ruby inventory [default: ruby_inventory.toml]
+              --jruby-inventory <JRUBY_INVENTORY>
+                  Path to the jruby inventory [default: jruby_inventory.toml]
+              --status <STATUS>
+                  Whether to update the live, published article or stage a draft [possible values: draft, published]
+              --devcenter-token <TOKEN>
+                  Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
+          -h, --help
+                  Print help
+        ");
+    }
+
+    #[test]
     fn get_print_help() {
         insta::assert_snapshot!(shared::help(Cli::command(), &["print"]), @r"
         Print the generated table HTML
