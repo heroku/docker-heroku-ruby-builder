@@ -657,10 +657,16 @@ pub async fn staging_article_prepare(
     original: &ArticleRead,
     host: Option<Url>,
 ) -> Result<StagingArticle, DevCenterError> {
-    match staging_article_get(token, original.id, host.clone()).await? {
-        Some(staging) => Ok(staging),
-        None => staging_article_create(token, original.id, original.content(), host).await,
-    }
+    with_retries_if(DevCenterError::is_retryable, || async {
+        match staging_article_get_no_retry(token, original.id, host.clone()).await? {
+            Some(staging) => Ok(staging),
+            None => {
+                staging_article_post_no_retry(token, original.id, original.content(), host.clone())
+                    .await
+            }
+        }
+    })
+    .await
 }
 
 pub async fn staging_article_update(
@@ -686,51 +692,42 @@ pub async fn staging_article_update(
     .await
 }
 
-async fn staging_article_get(
+async fn staging_article_get_no_retry(
     token: &DevCenterToken,
     id: ArticleId,
     host: Option<Url>,
 ) -> Result<Option<StagingArticle>, DevCenterError> {
-    let url = id.staging_url(host);
+    let response = send(token, client().get(id.staging_url(host))).await?;
 
-    with_retries_if(DevCenterError::is_retryable, || async {
-        let response = send(token, client().get(url.clone())).await?;
-
-        if response.status() == StatusCode::NOT_FOUND {
-            Ok(None)
-        } else {
-            check_status(response, &[StatusCode::OK])
-                .await?
-                .json::<StagingArticle>()
-                .await
-                .map(Some)
-                .map_err(DevCenterError::Transport)
-        }
-    })
-    .await
+    if response.status() == StatusCode::NOT_FOUND {
+        Ok(None)
+    } else {
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<StagingArticle>()
+            .await
+            .map(Some)
+            .map_err(DevCenterError::Transport)
+    }
 }
 
-async fn staging_article_create(
+async fn staging_article_post_no_retry(
     token: &DevCenterToken,
     id: ArticleId,
     content: &str,
     host: Option<Url>,
 ) -> Result<StagingArticle, DevCenterError> {
-    let url = id.staging_url(host);
     let body = UpdateArticleRequest {
         article: ArticleContent { content },
     };
 
-    with_retries_if(DevCenterError::is_retryable, || async {
-        let response = send(token, client().post(url.clone()).json(&body)).await?;
+    let response = send(token, client().post(id.staging_url(host)).json(&body)).await?;
 
-        check_status(response, &[StatusCode::CREATED])
-            .await?
-            .json::<StagingArticle>()
-            .await
-            .map_err(DevCenterError::Transport)
-    })
-    .await
+    check_status(response, &[StatusCode::CREATED])
+        .await?
+        .json::<StagingArticle>()
+        .await
+        .map_err(DevCenterError::Transport)
 }
 
 #[cfg(test)]
@@ -1859,7 +1856,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn staging_article_get_fetches_and_parses_the_staging_article() {
+    async fn staging_article_get_no_retry_fetches_and_parses_the_staging_article() {
         let (addr, requests) = spawn_router(|_method, _url| {
             (
                 200,
@@ -1868,7 +1865,7 @@ mod test {
             )
         });
 
-        let staging = staging_article_get(&token(), ArticleId(698), Some(addr))
+        let staging = staging_article_get_no_retry(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap()
             .unwrap();
@@ -1894,10 +1891,10 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn staging_article_get_maps_404_to_none_without_retry() {
+    async fn staging_article_get_no_retry_maps_404_to_none() {
         let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
 
-        let staging = staging_article_get(&token(), ArticleId(698), Some(addr))
+        let staging = staging_article_get_no_retry(&token(), ArticleId(698), Some(addr))
             .await
             .unwrap();
 
@@ -1906,7 +1903,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn staging_article_create_posts_only_content_and_parses_the_staging_article() {
+    async fn staging_article_post_no_retry_posts_only_content_and_parses_the_staging_article() {
         let (addr, requests) = spawn_router(|_method, _url| {
             (
                 201,
@@ -1915,7 +1912,7 @@ mod test {
             )
         });
 
-        let staging = staging_article_create(
+        let staging = staging_article_post_no_retry(
             &token(),
             ArticleId(698),
             "Supported\r\n\r\nRuby 3.4",
@@ -1949,7 +1946,7 @@ mod test {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn staging_article_create_maps_422_to_unexpected_without_retry() {
+    async fn staging_article_post_no_retry_maps_422_to_unexpected() {
         let (addr, requests) = spawn_router(|_method, _url| {
             (
                 422,
@@ -1957,7 +1954,7 @@ mod test {
             )
         });
 
-        let error = staging_article_create(&token(), ArticleId(698), "body", Some(addr))
+        let error = staging_article_post_no_retry(&token(), ArticleId(698), "body", Some(addr))
             .await
             .unwrap_err();
 
@@ -2058,6 +2055,85 @@ mod test {
             requests[1].body,
             r#"{"article":{"content":"original body"}}"#
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_finds_the_staging_article_after_a_lost_post() {
+        let posted = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&posted);
+        let (addr, requests) = spawn_router(move |method, _url| match method {
+            "POST" => {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (500, "{}".to_string())
+            }
+            _ if counter.load(Ordering::SeqCst) == 0 => (404, "{}".to_string()),
+            _ => (
+                200,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST", "GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_retries_a_failed_get() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (503, "{}".to_string())
+            } else {
+                (
+                    200,
+                    r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":2}"#
+                        .to_string(),
+                )
+            }
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_does_not_retry_a_rejected_post() {
+        let (addr, requests) = spawn_router(|method, _url| match method {
+            "GET" => (404, "{}".to_string()),
+            _ => (
+                422,
+                r#"{"error":"Article already has a staging article"}"#.to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let error = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
