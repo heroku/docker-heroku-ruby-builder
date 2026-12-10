@@ -7,8 +7,9 @@
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use fs_err as fs;
+use futures_util::TryFutureExt;
 use indoc::formatdoc;
-use shared::devcenter::{ArticleId, ArticleRead};
+use shared::devcenter::{ArticleId, ArticleRead, Status};
 use shared::github::{self, GitHubTokenArg};
 use shared::inventory::{RubyInventory, version_target};
 use shared::ruby_lang::{BRANCHES_URL, ruby_lang_branches};
@@ -72,6 +73,10 @@ struct PrintArgs {
 struct DevcenterArgs {
     #[command(flatten)]
     tables: TableArgs,
+
+    /// Whether to create the entry as an unpublished draft or publish it live.
+    #[arg(long, value_enum)]
+    status: Status,
 }
 
 struct Tables {
@@ -118,7 +123,40 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
 }
 
 async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
-    todo!()
+    print::h1("Heroku Ruby Support reference");
+
+    let tables = generate(args.tables).await?;
+    let ruby = tables.ruby.render()?;
+    print::h2("Ruby Table");
+    print::plain(&ruby);
+
+    let jruby = tables.jruby.render()?;
+    print::h2("JRuby Table");
+    print::plain(jruby);
+
+    print::h2("Devcenter article");
+    let id = ArticleId(698); // https://devcenter.heroku.com/articles/ruby-support-reference
+    let token = devcenter::extract_token(std::env::vars_os())?;
+    let article = devcenter::article_get(&token, id, None).await?;
+    let content = replace_ruby_support(&article, &tables.ruby, &tables.jruby)?;
+
+    match args.status {
+        Status::Draft => {
+            let staged = devcenter::staging_article_prepare(&token, &article, None)
+                .and_then(|staging| {
+                    devcenter::staging_article_update(&token, staging, &content, None)
+                })
+                .await?;
+            print::bullet(format!("Staged {}", staged.edit_url(None)));
+            print::sub_bullet(format!("Diff {}", staged.diff_url(None)));
+        }
+        Status::Published => {
+            let updated = devcenter::article_update(&token, id, &content, None).await?;
+            print::bullet(format!("Updated {}", updated.url()));
+        }
+    }
+
+    Ok(())
 }
 
 /// before/after contents of a generated tag with given name, includes the matched tag

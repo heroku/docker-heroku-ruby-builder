@@ -561,6 +561,12 @@ pub struct ArticleUpdate {
     url: Url,
 }
 
+impl ArticleUpdate {
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+}
+
 #[derive(serde::Serialize)]
 struct UpdateArticleRequest<'a> {
     article: ArticleContent<'a>,
