@@ -7,7 +7,7 @@
 use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retries_if};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
-use reqwest::{StatusCode, Url};
+use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::time::Duration;
@@ -433,6 +433,15 @@ async fn error_body(response: reqwest::Response) -> String {
         .unwrap_or_else(|err| format!("<failed to read response body: {err}>"))
 }
 
+async fn send(token: &DevCenterToken, request: RequestBuilder) -> Result<Response, DevCenterError> {
+    request
+        .basic_auth("", Some(token.as_str()))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(DevCenterError::Transport)
+}
+
 /// Fetch a single page of the changelog listing endpoint.
 async fn changelog_items_page_list(
     token: &DevCenterToken,
@@ -449,13 +458,7 @@ async fn changelog_items_page_list(
         .append_pair("page", &page.to_string())
         .append_pair("per_page", &per_page.to_string());
 
-    let response = client()
-        .get(url)
-        .basic_auth("", Some(token.as_str()))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(DevCenterError::Transport)?;
+    let response = send(token, client().get(url)).await?;
 
     let status = response.status();
     match status {
@@ -492,14 +495,7 @@ async fn changelog_item_post_no_retry(
         },
     };
 
-    let response = client()
-        .post(url)
-        .basic_auth("", Some(token.as_str()))
-        .header(reqwest::header::ACCEPT, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(DevCenterError::Transport)?;
+    let response = send(token, client().post(url).json(&body)).await?;
 
     let status = response.status();
     match status {
