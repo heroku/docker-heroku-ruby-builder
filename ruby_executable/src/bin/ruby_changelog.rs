@@ -333,7 +333,7 @@ mod test {
               --version <VERSION>
               --status <STATUS>              Whether to create the entry as an unpublished draft or publish it live [possible values: draft, published]
               --summary-file <SUMMARY_FILE>  Optional file to append a Markdown summary (with the entry's URL) to, e.g. `$GITHUB_STEP_SUMMARY`
-              --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
+              --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
         ");
     }

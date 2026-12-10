@@ -23,7 +23,7 @@ const MAX_PER_PAGE: u32 = 120;
 // Keeps this doc out of the parent command's `--help`.
 #[command(about = None, long_about = None)]
 pub struct HerokuDevcenterTokenArg {
-    /// Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth token) <command>`
+    /// Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>`
     #[arg(
         id = "devcenter_token",
         value_name = "TOKEN",
