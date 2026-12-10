@@ -668,7 +668,23 @@ async fn staging_article_get(
     id: ArticleId,
     host: Option<Url>,
 ) -> Result<Option<StagingArticle>, DevCenterError> {
-    todo!()
+    let url = id.staging_url(host);
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().get(url.clone())).await?;
+
+        if response.status() == StatusCode::NOT_FOUND {
+            Ok(None)
+        } else {
+            check_status(response, &[StatusCode::OK])
+                .await?
+                .json::<StagingArticle>()
+                .await
+                .map(Some)
+                .map_err(DevCenterError::Transport)
+        }
+    })
+    .await
 }
 
 async fn staging_article_create(
@@ -677,7 +693,21 @@ async fn staging_article_create(
     content: &str,
     host: Option<Url>,
 ) -> Result<StagingArticle, DevCenterError> {
-    todo!()
+    let url = id.staging_url(host);
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().post(url.clone()).json(&body)).await?;
+
+        check_status(response, &[StatusCode::CREATED])
+            .await?
+            .json::<StagingArticle>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1803,6 +1833,117 @@ mod test {
 
         assert_eq!(article.content, "body");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_get_fetches_and_parses_the_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":2}"#
+                    .to_string(),
+            )
+        });
+
+        let staging = staging_article_get(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        assert_eq!(staging.original_id, ArticleId(698));
+        assert_eq!(staging.staged_from_version, 41);
+        assert_eq!(staging.versions_count, 2);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_get_maps_404_to_none_without_retry() {
+        let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
+
+        let staging = staging_article_get(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap();
+
+        assert!(staging.is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_create_posts_only_content_and_parses_the_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            )
+        });
+
+        let staging = staging_article_create(
+            &token(),
+            ArticleId(698),
+            "Supported\r\n\r\nRuby 3.4",
+            Some(addr),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        assert_eq!(staging.original_id, ArticleId(698));
+        assert_eq!(staging.staged_from_version, 41);
+        assert_eq!(staging.versions_count, 1);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_create_maps_422_to_unexpected_without_retry() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                422,
+                r#"{"error":"Article already has a staging article"}"#.to_string(),
+            )
+        });
+
+        let error = staging_article_create(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response.body().contains("already has a staging article"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
