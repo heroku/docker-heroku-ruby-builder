@@ -126,13 +126,11 @@ async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
     let tables = generate(args.tables).await?;
-    let ruby = tables.ruby.render()?;
     print::h2("Ruby Table");
-    print::plain(&ruby);
+    print::plain(tables.ruby.render()?);
 
-    let jruby = tables.jruby.render()?;
     print::h2("JRuby Table");
-    print::plain(jruby);
+    print::plain(tables.jruby.render()?);
 
     print::h2("Devcenter article");
     let id = ArticleId(698); // https://devcenter.heroku.com/articles/ruby-support-reference
