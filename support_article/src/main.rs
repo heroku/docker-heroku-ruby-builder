@@ -149,7 +149,7 @@ async fn devcenter_call(args: DevcenterArgs) -> Result<(), BoxError> {
                 })
                 .await?;
             print::bullet(format!("Staged {}", staged.edit_url(None)));
-            print::sub_bullet(format!("Diff {}", staged.diff_url(None)));
+            print::bullet(format!("Diff {}", staged.diff_url(None)));
         }
         Status::Published => {
             let updated = devcenter::article_update(&token, id, &content, None).await?;
