@@ -301,7 +301,7 @@ pub async fn changelog_item_create(
         // Allow duplicate draft posts for testing against the live server. They do not show up to customers,
         // but will create real database entries.
         let created = with_retries_if(DevCenterError::is_retryable, || {
-            changelog_item_post(token, item, Some(host))
+            changelog_item_post_no_retry(token, item, Some(host))
         })
         .await?;
         Ok(CreateOutcome::Created(created))
@@ -411,7 +411,7 @@ async fn changelog_item_publish_guarding_duplicates_since(
             return Ok(CreateOutcome::AlreadyPublished(existing));
         }
 
-        match changelog_item_post(token, item, Some(host)).await {
+        match changelog_item_post_no_retry(token, item, Some(host)).await {
             // Retrying would POST a duplicate. Fail hard instead.
             Ok(created) if !created.is_published() => {
                 return Err(DevCenterError::PublishedAsDraft { id: created.id });
@@ -476,7 +476,7 @@ async fn changelog_items_page_list(
 /// Primitive for creating a changelog item.
 ///
 /// Use [`changelog_item_create`] for the guarded, public API.
-async fn changelog_item_post(
+async fn changelog_item_post_no_retry(
     token: &DevCenterToken,
     item: &NewChangelogItem,
     host: Option<&Url>,
@@ -691,9 +691,10 @@ mod test {
             )
         });
 
-        let created = changelog_item_post(&token(), &draft("A title", "Some content"), Some(&addr))
-            .await
-            .unwrap();
+        let created =
+            changelog_item_post_no_retry(&token(), &draft("A title", "Some content"), Some(&addr))
+                .await
+                .unwrap();
 
         assert_eq!(created.id, 42);
         assert!(!created.is_published());
@@ -728,7 +729,7 @@ mod test {
             )
         });
 
-        let created = changelog_item_post(&token(), &publish("T", "C"), Some(&addr))
+        let created = changelog_item_post_no_retry(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap();
 
@@ -748,7 +749,7 @@ mod test {
             )
         });
 
-        let error = changelog_item_post(&token(), &publish("T", "C"), Some(&addr))
+        let error = changelog_item_post_no_retry(&token(), &publish("T", "C"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -760,7 +761,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
 
-        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -772,7 +773,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
 
-        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -790,7 +791,7 @@ mod test {
         let (addr, _requests) =
             spawn_router(|_method, _url| (429, r#"{"error":"Rate limit exceeded"}"#.to_string()));
 
-        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
@@ -801,7 +802,7 @@ mod test {
     async fn maps_other_statuses_to_unexpected_with_url_and_body() {
         let (addr, _requests) = spawn_router(|_method, _url| (418, "short and stout".to_string()));
 
-        let error = changelog_item_post(&token(), &draft("t", "c"), Some(&addr))
+        let error = changelog_item_post_no_retry(&token(), &draft("t", "c"), Some(&addr))
             .await
             .unwrap_err();
 
