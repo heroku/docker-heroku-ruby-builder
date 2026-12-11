@@ -229,13 +229,19 @@ mod tests {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.doesnotparse.5\thttps://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.doesnotparse.5.tar.gz\ta\tb\tc
+            ruby-x.1.0\thttps://cache.ruby-lang.org/pub/ruby/x.1/ruby-x.1.0.tar.gz\ta\tb\tc
             ruby-4.0.5\thttps://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.5.tar.gz\ta\tb\tc
         "};
 
         let (versions, errors) = versions(body);
         assert_eq!(versions, vec!["4.0.5"]);
-        assert_eq!(1, errors.len());
-        assert_matches!(&errors[0], IndexError::CannotParse { .. });
+        assert_matches!(
+            &errors[..],
+            [
+                IndexError::CannotParse { .. },
+                IndexError::CannotParse { .. }
+            ]
+        );
     }
 
     #[test]
