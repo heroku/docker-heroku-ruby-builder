@@ -26,10 +26,10 @@ pub enum IndexEntryError {
     MissingHeader(String),
 
     #[error("expected a `name` and `url` column in index row {0:?}")]
-    MissingColumn(String),
+    RowMissingColumn(String),
 
     #[error("expected index name to start with `ruby-` in row {0:?}")]
-    UnexpectedName(String),
+    RowUnexpectedName(String),
 
     #[error("cannot parse a Ruby version from index row {row:?}: {source}")]
     CannotParse { row: String, source: Error },
@@ -113,7 +113,7 @@ pub fn index_versions(body: &RawIndex) -> ResultVec<RubyDownloadVersion, IndexEn
 fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryError> {
     let mut columns = row.split('\t');
     let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
-        return Err(IndexEntryError::MissingColumn(row.to_string()));
+        return Err(IndexEntryError::RowMissingColumn(row.to_string()));
     };
     if !url.ends_with(".tar.gz") {
         return Ok(None);
@@ -121,7 +121,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
 
     let raw_version = name
         .strip_prefix("ruby-")
-        .ok_or_else(|| IndexEntryError::UnexpectedName(row.to_string()))?;
+        .ok_or_else(|| IndexEntryError::RowUnexpectedName(row.to_string()))?;
     let major = raw_version
         .split_once('.')
         .and_then(|(major, _)| major.parse::<u32>().ok());
@@ -230,8 +230,8 @@ mod tests {
         assert_matches!(
             &errors[..],
             [
-                IndexEntryError::MissingColumn(_),
-                IndexEntryError::UnexpectedName(_)
+                IndexEntryError::RowMissingColumn(_),
+                IndexEntryError::RowUnexpectedName(_)
             ]
         );
     }
