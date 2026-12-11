@@ -6,6 +6,7 @@
 use crate::maybe_err::ResultVec;
 use crate::{Error, RubyDownloadVersion, parse_url, with_retries};
 use reqwest::Url;
+use std::fmt::Debug;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -41,12 +42,34 @@ pub enum IndexEntryError {
     },
 }
 
+/// Full index file
+#[derive(Clone)]
+pub struct RawIndex(String);
+
+impl Debug for RawIndex {
+    // Show first and last 10 lines
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lines: Vec<&str> = self.0.lines().collect();
+        if lines.len() <= 10 {
+            return f.debug_tuple("RawIndex").field(&self.0).finish();
+        }
+        let (head, tail) = (&lines[..5], &lines[lines.len() - 5..]);
+        let shown = format!(
+            "{}\n... {} lines ...\n{}",
+            head.join("\n"),
+            lines.len() - 10,
+            tail.join("\n")
+        );
+        f.debug_tuple("RawIndex").field(&shown).finish()
+    }
+}
+
 /// Fetches the body of [`INDEX_URL`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::FailedRequest`] when the request still fails after retries.
-pub async fn fetch_index() -> Result<String, Error> {
+pub async fn fetch_index() -> Result<RawIndex, Error> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("heroku-ruby-builder")
@@ -63,13 +86,15 @@ pub async fn fetch_index() -> Result<String, Error> {
             .await
     })
     .await
+    .map(RawIndex)
     .map_err(Error::FailedRequest)
 }
 
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn index_versions(body: &str) -> ResultVec<RubyDownloadVersion, IndexEntryError> {
+pub fn index_versions(body: &RawIndex) -> ResultVec<RubyDownloadVersion, IndexEntryError> {
+    let RawIndex(body) = body;
     let mut lines = body.lines();
     match lines.next() {
         Some(header) if header.split('\t').take(2).eq(HEADER) => lines
@@ -127,7 +152,7 @@ mod tests {
 
     fn versions(body: &str) -> (Vec<String>, Vec<IndexEntryError>) {
         let mut errors = Vec::new();
-        let versions = index_versions(body)
+        let versions = index_versions(&RawIndex(body.to_string()))
             .unwrap_drain_errs(&mut errors)
             .iter()
             .map(ToString::to_string)
