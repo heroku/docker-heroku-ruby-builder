@@ -1,6 +1,5 @@
 //! Heroku Dev Center private API logic.
 //!
-//! - [`extract_token`] - Extracts Dev Center token from `HEROKU_DEVCENTER_API_TOKEN` environment variable.
 //! - [`changelog_item_create`] - Create a changelog entry.
 //! - [`changelog_summary`] - Summary of the changelog creation for workflow summary.
 
@@ -8,7 +7,6 @@ use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retri
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
-use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::time::Duration;
 
@@ -17,6 +15,25 @@ static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://devcenter.heroku.com").expect("internal literal should be a valid URL")
 });
 const MAX_PER_PAGE: u32 = 120;
+
+/// The `--devcenter-token` CLI argument
+///
+/// Add it to a parser with `#[command(flatten)]`.
+#[derive(Debug, Clone, clap::Args)]
+// Keeps this doc out of the parent command's `--help`.
+#[command(about = None, long_about = None)]
+pub struct HerokuDevcenterTokenArg {
+    /// Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>`
+    #[arg(
+        id = "devcenter_token",
+        value_name = "TOKEN",
+        long = "devcenter-token",
+        env = "HEROKU_DEVCENTER_API_TOKEN",
+        hide_env_values = true,
+        value_parser = |s: &str| DevCenterToken::try_from(s)
+    )]
+    pub token: DevCenterToken,
+}
 
 /// A Heroku Dev Center OAuth token
 ///
@@ -31,10 +48,6 @@ pub struct DevCenterToken(String);
 pub enum TokenError {
     #[error("HEROKU_DEVCENTER_API_TOKEN cannot be empty")]
     CannotBeEmpty,
-    #[error("HEROKU_DEVCENTER_API_TOKEN is not set")]
-    NotSet,
-    #[error("HEROKU_DEVCENTER_API_TOKEN is not valid UTF-8")]
-    NotValidUtf8,
 }
 
 impl DevCenterToken {
@@ -66,10 +79,12 @@ impl fmt::Debug for DevCenterToken {
     }
 }
 
-/// Publication state for a new changelog entry.
+/// Publication state.
 #[derive(Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Status {
+    // Creates a draft Changelog entry, creates (or modifies) a staging Article
     Draft,
+    // Creates a published Changelog entry, modifies an existing published Article
     Published,
 }
 
@@ -185,7 +200,7 @@ impl Display for CreateOutcome {
     }
 }
 
-/// Errors that can occur while creating or listing changelog items.
+/// Dev Center API errors.
 #[derive(Debug, thiserror::Error)]
 pub enum DevCenterError {
     #[error("Failed to reach Dev Center: {0}")]
@@ -305,21 +320,6 @@ pub async fn changelog_item_create(
         })
         .await?;
         Ok(CreateOutcome::Created(created))
-    }
-}
-
-/// Extracts `HEROKU_DEVCENTER_API_TOKEN` from the injected environment
-pub fn extract_token(
-    values: impl IntoIterator<Item = (OsString, OsString)>,
-) -> Result<DevCenterToken, TokenError> {
-    if let Some(value) = values
-        .into_iter()
-        .find_map(|(key, value)| (key == "HEROKU_DEVCENTER_API_TOKEN").then_some(value))
-    {
-        let value = value.into_string().map_err(|_| TokenError::NotValidUtf8)?;
-        Ok(DevCenterToken::try_from(value.as_str())?)
-    } else {
-        Err(TokenError::NotSet)
     }
 }
 
@@ -507,6 +507,229 @@ async fn changelog_item_post_no_retry(
         .map_err(DevCenterError::Transport)
 }
 
+/// A Dev Center article's numeric id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ArticleId(pub u64);
+
+impl ArticleId {
+    fn url(&self, host: Option<Url>) -> Url {
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!("/api/v1/private/articles/{self}"));
+        url
+    }
+
+    fn staging_url(&self, host: Option<Url>) -> Url {
+        let mut url = self.url(host);
+        url.set_path(&format!("{}/staging", url.path()));
+        url
+    }
+}
+
+impl fmt::Display for ArticleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Article retrieved from Dev Center
+///
+/// Unknown fields in the response are ignored.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ArticleRead {
+    id: ArticleId,
+    /// Markdown body.
+    content: String,
+}
+
+impl ArticleRead {
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn new(id: ArticleId, content: &str) -> Self {
+        let content = content.to_string();
+        Self { id, content }
+    }
+}
+
+/// Article after successful update
+///
+/// Unknown fields in the response are ignored.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ArticleUpdate {
+    url: Url,
+}
+
+impl ArticleUpdate {
+    pub fn url(&self) -> &Url {
+        &self.url
+    }
+}
+
+#[derive(serde::Serialize)]
+struct UpdateArticleRequest<'a> {
+    article: ArticleContent<'a>,
+}
+
+#[derive(serde::Serialize)]
+struct ArticleContent<'a> {
+    content: &'a str,
+}
+
+/// Fetch the article with `id`
+pub async fn article_get(
+    token: &DevCenterToken,
+    id: ArticleId,
+    host: Option<Url>,
+) -> Result<ArticleRead, DevCenterError> {
+    let url = id.url(host);
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().get(url.clone())).await?;
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<ArticleRead>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
+}
+
+/// Replace the Article's contents
+///
+/// Replace the contents of an article with the provided `content` markdown.
+pub async fn article_update(
+    token: &DevCenterToken,
+    id: ArticleId,
+    content: &str,
+    host: Option<Url>,
+) -> Result<ArticleUpdate, DevCenterError> {
+    let url = id.url(host);
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().put(url.clone()).json(&body)).await?;
+
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<ArticleUpdate>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct StagingArticle {
+    id: ArticleId,
+    original_id: ArticleId,
+    staged_from_version: u64,
+    versions_count: u64,
+}
+
+impl StagingArticle {
+    pub fn edit_url(&self, host: Option<Url>) -> Url {
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!("/admin/articles/{}/edit", self.id));
+        url
+    }
+
+    pub fn diff_url(&self, host: Option<Url>) -> Url {
+        let Self {
+            id,
+            original_id,
+            staged_from_version,
+            versions_count,
+        } = self;
+        let mut url = host.unwrap_or_else(|| DEVCENTER_HOST.clone());
+        url.set_path(&format!(
+            "/admin/articles/{id}/diff/{original_id}v{staged_from_version}..{id}v{versions_count}"
+        ));
+        url
+    }
+}
+
+pub async fn staging_article_prepare(
+    token: &DevCenterToken,
+    original: &ArticleRead,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    with_retries_if(DevCenterError::is_retryable, || async {
+        match staging_article_get_no_retry(token, original.id, host.clone()).await? {
+            Some(staging) => Ok(staging),
+            None => {
+                staging_article_post_no_retry(token, original.id, original.content(), host.clone())
+                    .await
+            }
+        }
+    })
+    .await
+}
+
+pub async fn staging_article_update(
+    token: &DevCenterToken,
+    staging: StagingArticle,
+    content: &str,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    let url = staging.original_id.staging_url(host);
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    with_retries_if(DevCenterError::is_retryable, || async {
+        let response = send(token, client().put(url.clone()).json(&body)).await?;
+
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<StagingArticle>()
+            .await
+            .map_err(DevCenterError::Transport)
+    })
+    .await
+}
+
+async fn staging_article_get_no_retry(
+    token: &DevCenterToken,
+    id: ArticleId,
+    host: Option<Url>,
+) -> Result<Option<StagingArticle>, DevCenterError> {
+    let response = send(token, client().get(id.staging_url(host))).await?;
+
+    if response.status() == StatusCode::NOT_FOUND {
+        Ok(None)
+    } else {
+        check_status(response, &[StatusCode::OK])
+            .await?
+            .json::<StagingArticle>()
+            .await
+            .map(Some)
+            .map_err(DevCenterError::Transport)
+    }
+}
+
+async fn staging_article_post_no_retry(
+    token: &DevCenterToken,
+    id: ArticleId,
+    content: &str,
+    host: Option<Url>,
+) -> Result<StagingArticle, DevCenterError> {
+    let body = UpdateArticleRequest {
+        article: ArticleContent { content },
+    };
+
+    let response = send(token, client().post(id.staging_url(host)).json(&body)).await?;
+
+    check_status(response, &[StatusCode::CREATED])
+        .await?
+        .json::<StagingArticle>()
+        .await
+        .map_err(DevCenterError::Transport)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -604,6 +827,25 @@ mod test {
     }
 
     #[test]
+    fn staging_article_admin_urls() {
+        let staging = StagingArticle {
+            id: ArticleId(1234),
+            original_id: ArticleId(698),
+            staged_from_version: 41,
+            versions_count: 2,
+        };
+
+        assert_eq!(
+            staging.edit_url(None).as_str(),
+            "https://devcenter.heroku.com/admin/articles/1234/edit"
+        );
+        assert_eq!(
+            staging.diff_url(None).as_str(),
+            "https://devcenter.heroku.com/admin/articles/1234/diff/698v41..1234v2"
+        );
+    }
+
+    #[test]
     fn token_rejects_empty_strings() {
         assert!(matches!(
             DevCenterToken::try_from(""),
@@ -613,48 +855,6 @@ mod test {
             DevCenterToken::try_from("   "),
             Err(TokenError::CannotBeEmpty)
         ));
-    }
-
-    fn token_env(value: impl Into<OsString>) -> Vec<(OsString, OsString)> {
-        vec![
-            (OsString::from("PATH"), OsString::from("/usr/bin")),
-            (OsString::from("HEROKU_DEVCENTER_API_TOKEN"), value.into()),
-        ]
-    }
-
-    #[test]
-    fn extract_token_errors_when_unset() {
-        let env = vec![(OsString::from("PATH"), OsString::from("/usr/bin"))];
-        assert_eq!(extract_token(env).unwrap_err(), TokenError::NotSet);
-    }
-
-    #[test]
-    fn extract_token_rejects_empty_or_whitespace() {
-        for value in ["", "   "] {
-            assert_eq!(
-                extract_token(token_env(value)).unwrap_err(),
-                TokenError::CannotBeEmpty,
-                "value {value:?}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn extract_token_errors_on_non_utf8() {
-        use std::os::unix::ffi::OsStringExt;
-
-        let value = OsString::from_vec(vec![0xff, 0xff]);
-        assert_eq!(
-            extract_token(token_env(value)).unwrap_err(),
-            TokenError::NotValidUtf8
-        );
-    }
-
-    #[test]
-    fn extract_token_accepts_a_valid_value() {
-        let token = extract_token(token_env("secret-token")).unwrap();
-        assert_eq!(token.as_str(), "secret-token");
     }
 
     #[test]
@@ -1527,5 +1727,487 @@ mod test {
         });
 
         assert_eq!(outcome.to_string(), "Created changelog item id=101 (draft)");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_fetches_by_id_and_parses_content() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":698,"title":"Heroku Ruby Support","status":"published","slug":"ruby-support-reference","content":"Supported\r\n\r\nRuby 3.4"}"#
+                    .to_string(),
+            )
+        });
+
+        let article = article_get(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(article.content, "Supported\r\n\r\nRuby 3.4");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "/api/v1/private/articles/698");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_maps_404_to_unexpected() {
+        let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
+
+        let error = article_get(&token(), ArticleId(1), Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.url().path(), "/api/v1/private/articles/1");
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            1,
+            "a 404 must not be retried"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_maps_401_to_access_denied_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
+
+        let error = article_get(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, DevCenterError::AccessDenied));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_get_retries_a_rate_limit_then_succeeds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, _requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (429, r#"{"error":"Rate limit exceeded"}"#.to_string())
+            } else {
+                (200, r#"{"id":698,"content":"body"}"#.to_string())
+            }
+        });
+
+        let article = article_get(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(article.content, "body");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_get_no_retry_fetches_and_parses_the_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":2}"#
+                    .to_string(),
+            )
+        });
+
+        let staging = staging_article_get_no_retry(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        assert_eq!(staging.original_id, ArticleId(698));
+        assert_eq!(staging.staged_from_version, 41);
+        assert_eq!(staging.versions_count, 2);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_get_no_retry_maps_404_to_none() {
+        let (addr, requests) = spawn_router(|_method, _url| (404, "{}".to_string()));
+
+        let staging = staging_article_get_no_retry(&token(), ArticleId(698), Some(addr))
+            .await
+            .unwrap();
+
+        assert!(staging.is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_post_no_retry_posts_only_content_and_parses_the_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                201,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            )
+        });
+
+        let staging = staging_article_post_no_retry(
+            &token(),
+            ArticleId(698),
+            "Supported\r\n\r\nRuby 3.4",
+            Some(addr),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        assert_eq!(staging.original_id, ArticleId(698));
+        assert_eq!(staging.staged_from_version, 41);
+        assert_eq!(staging.versions_count, 1);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_post_no_retry_maps_422_to_unexpected() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                422,
+                r#"{"error":"Article already has a staging article"}"#.to_string(),
+            )
+        });
+
+        let error = staging_article_post_no_retry(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response.body().contains("already has a staging article"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_update_puts_only_content_and_parses_the_new_versions_count() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"title":"Heroku Ruby Support","status":"staging","original_id":698,"staged_from_version":41,"versions_count":3}"#
+                    .to_string(),
+            )
+        });
+        let staging = StagingArticle {
+            id: ArticleId(1234),
+            original_id: ArticleId(698),
+            staged_from_version: 41,
+            versions_count: 2,
+        };
+
+        let updated =
+            staging_article_update(&token(), staging, "Supported\r\n\r\nRuby 3.4", Some(addr))
+                .await
+                .unwrap();
+
+        assert_eq!(updated.id, ArticleId(1234));
+        assert_eq!(updated.versions_count, 3);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.url, "/api/v1/private/articles/698/staging");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_returns_the_existing_staging_article() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":2}"#
+                    .to_string(),
+            )
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_creates_from_the_original_when_missing() {
+        let (addr, requests) = spawn_router(|method, _url| match method {
+            "GET" => (404, "{}".to_string()),
+            _ => (
+                201,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST"]);
+        assert_eq!(requests[1].url, "/api/v1/private/articles/698/staging");
+        assert_eq!(
+            requests[1].body,
+            r#"{"article":{"content":"original body"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_finds_the_staging_article_after_a_lost_post() {
+        let posted = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&posted);
+        let (addr, requests) = spawn_router(move |method, _url| match method {
+            "POST" => {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (500, "{}".to_string())
+            }
+            _ if counter.load(Ordering::SeqCst) == 0 => (404, "{}".to_string()),
+            _ => (
+                200,
+                r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":1}"#
+                    .to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST", "GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_retries_a_failed_get() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (503, "{}".to_string())
+            } else {
+                (
+                    200,
+                    r#"{"id":1234,"original_id":698,"staged_from_version":41,"versions_count":2}"#
+                        .to_string(),
+                )
+            }
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let staging = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(staging.id, ArticleId(1234));
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "GET"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn staging_article_prepare_does_not_retry_a_rejected_post() {
+        let (addr, requests) = spawn_router(|method, _url| match method {
+            "GET" => (404, "{}".to_string()),
+            _ => (
+                422,
+                r#"{"error":"Article already has a staging article"}"#.to_string(),
+            ),
+        });
+        let original = ArticleRead::new(ArticleId(698), "original body");
+
+        let error = staging_article_prepare(&token(), &original, Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let requests = requests.lock().unwrap();
+        let methods: Vec<_> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, ["GET", "POST"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_puts_only_content_and_parses_the_url() {
+        let (addr, requests) = spawn_router(|_method, _url| {
+            (
+                200,
+                r#"{"title":"Heroku Ruby Support","status":"published","url":"https://devcenter.heroku.com/articles/ruby-support-reference","owner_email":"owner@example.com"}"#
+                    .to_string(),
+            )
+        });
+
+        let updated = article_update(
+            &token(),
+            ArticleId(698),
+            "Supported\r\n\r\nRuby 3.4",
+            Some(addr),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            updated.url.as_str(),
+            "https://devcenter.heroku.com/articles/ruby-support-reference"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.url, "/api/v1/private/articles/698");
+        assert_eq!(request.accept.as_deref(), Some("application/json"));
+        assert!(
+            request
+                .authorization
+                .as_deref()
+                .is_some_and(|value| value.starts_with("Basic ")),
+            "expected HTTP Basic auth, got {:?}",
+            request.authorization
+        );
+        assert_eq!(
+            request.body,
+            r#"{"article":{"content":"Supported\r\n\r\nRuby 3.4"}}"#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_422_to_unexpected_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (422, r#"{"content":["can't be blank"]}"#.to_string()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response.body().contains("can't be blank"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_413_to_unexpected() {
+        let (addr, _requests) = spawn_router(|_method, _url| (413, String::new()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        let DevCenterError::Unexpected(response) = &error else {
+            panic!("expected Unexpected, got {error:?}");
+        };
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_maps_401_to_access_denied_without_retry() {
+        let (addr, requests) =
+            spawn_router(|_method, _url| (401, r#"{"error":"Access denied"}"#.to_string()));
+
+        let error = article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, DevCenterError::AccessDenied));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn article_update_retries_a_rate_limit_then_succeeds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let (addr, requests) = spawn_router(move |_method, _url| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                (429, r#"{"error":"Rate limit exceeded"}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"url":"https://devcenter.heroku.com/articles/ruby-support-reference"}"#
+                        .to_string(),
+                )
+            }
+        });
+
+        article_update(&token(), ArticleId(698), "body", Some(addr))
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let requests = requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.body == requests[0].body),
+            "a retry must resend the same content"
+        );
     }
 }

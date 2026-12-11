@@ -3,7 +3,6 @@ use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
 use shared::devcenter::{NewChangelogItem, Status};
 use shared::{RubyDownloadVersion, devcenter};
-use std::env;
 use std::{error::Error, io::Write, path::PathBuf};
 
 #[derive(Parser, Debug)]
@@ -37,6 +36,9 @@ struct DevcenterArgs {
     /// e.g. `$GITHUB_STEP_SUMMARY`.
     #[arg(long = "summary-file")]
     summary_file: Option<PathBuf>,
+
+    #[command(flatten)]
+    heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
 }
 
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
@@ -85,7 +87,7 @@ where
 async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
     let ChangelogParts { title, content } = ruby_changelog_parts(&args.version);
     let outcome = devcenter::changelog_item_create(
-        &devcenter::extract_token(env::vars_os())?,
+        &args.heroku_devcenter.token,
         &NewChangelogItem {
             title,
             content,
@@ -223,6 +225,7 @@ mod test {
             "devcenter",
             "--version",
             "3.4.1",
+            "--devcenter-token=test-token",
             "--status=draft",
         ])
         .unwrap();
@@ -239,6 +242,7 @@ mod test {
             "devcenter",
             "--version",
             "3.4.1",
+            "--devcenter-token=test-token",
             "--status",
             "published",
         ])
@@ -256,6 +260,7 @@ mod test {
             "devcenter",
             "--version",
             "3.4.1",
+            "--devcenter-token=test-token",
             "--status",
             "published",
             "--summary-file",
@@ -278,6 +283,7 @@ mod test {
             "devcenter",
             "--version",
             "3.4.1",
+            "--devcenter-token=test-token",
             "--status",
             "draft",
         ])
@@ -321,12 +327,13 @@ mod test {
         insta::assert_snapshot!(shared::help(Cli::command(), &["devcenter"]), @r"
         Create the changelog entry via the Dev Center private API
 
-        Usage: ruby_changelog devcenter [OPTIONS] --version <VERSION> --status <STATUS>
+        Usage: ruby_changelog devcenter [OPTIONS] --version <VERSION> --status <STATUS> --devcenter-token <TOKEN>
 
         Options:
               --version <VERSION>
               --status <STATUS>              Whether to create the entry as an unpublished draft or publish it live [possible values: draft, published]
               --summary-file <SUMMARY_FILE>  Optional file to append a Markdown summary (with the entry's URL) to, e.g. `$GITHUB_STEP_SUMMARY`
+              --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
         ");
     }

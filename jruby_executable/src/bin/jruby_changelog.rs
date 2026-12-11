@@ -6,7 +6,6 @@ use shared::RubyDownloadVersion;
 use shared::devcenter::{NewChangelogItem, Status};
 use shared::github::GitHubTokenArg;
 use shared::{JRubyVersion, devcenter};
-use std::env;
 use std::{error::Error, io::Write, path::PathBuf};
 
 #[derive(Parser, Debug)]
@@ -44,6 +43,9 @@ struct DevcenterArgs {
     /// e.g. `$GITHUB_STEP_SUMMARY`.
     #[arg(long = "summary-file")]
     summary_file: Option<PathBuf>,
+
+    #[command(flatten)]
+    heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
 }
 
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
@@ -100,7 +102,7 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
 
     let ChangelogParts { title, content } = jruby_changelog_parts(&args.version, &stdlib_version);
     let outcome = devcenter::changelog_item_create(
-        &devcenter::extract_token(env::vars_os())?,
+        &args.heroku_devcenter.token,
         &NewChangelogItem {
             title,
             content,
@@ -218,6 +220,7 @@ mod test {
             "--version",
             "9.4.7.0",
             "--gh-token=test-token",
+            "--devcenter-token=test-token",
             "--status=draft",
         ])
         .unwrap();
@@ -235,6 +238,7 @@ mod test {
             "--version",
             "9.4.7.0",
             "--gh-token=test-token",
+            "--devcenter-token=test-token",
             "--status",
             "published",
         ])
@@ -253,6 +257,7 @@ mod test {
             "--version",
             "9.4.7.0",
             "--gh-token=test-token",
+            "--devcenter-token=test-token",
             "--status",
             "published",
             "--summary-file",
@@ -276,6 +281,7 @@ mod test {
             "--version",
             "9.4.7.0",
             "--gh-token=test-token",
+            "--devcenter-token=test-token",
             "--status",
             "draft",
         ])
@@ -320,13 +326,14 @@ mod test {
         insta::assert_snapshot!(shared::help(Cli::command(), &["devcenter"]), @r"
         Create the changelog entry via the Dev Center private API
 
-        Usage: jruby_changelog devcenter [OPTIONS] --version <VERSION> --gh-token <TOKEN> --status <STATUS>
+        Usage: jruby_changelog devcenter [OPTIONS] --version <VERSION> --gh-token <TOKEN> --status <STATUS> --devcenter-token <TOKEN>
 
         Options:
               --version <VERSION>
               --gh-token <TOKEN>             GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
               --status <STATUS>              Whether to create the entry as an unpublished draft or publish it live [possible values: draft, published]
               --summary-file <SUMMARY_FILE>  Optional file to append a Markdown summary (with the entry's URL) to, e.g. `$GITHUB_STEP_SUMMARY`
+              --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
         ");
     }

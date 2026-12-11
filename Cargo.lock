@@ -1776,6 +1776,7 @@ dependencies = [
  "bullet_stream",
  "clap",
  "fs-err",
+ "futures-util",
  "indoc",
  "insta",
  "jruby_executable",
@@ -2108,6 +2109,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

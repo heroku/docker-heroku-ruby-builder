@@ -143,3 +143,4 @@ jobs:
     uses: ./.github/workflows/sync_inventory.yml
     secrets:
       LINGUIST_GH_PRIVATE_KEY: ${{ secrets.LINGUIST_GH_PRIVATE_KEY }}
+      HEROKU_DEVCENTER_API_TOKEN: ${{ secrets.HEROKU_DEVCENTER_API_TOKEN }}
