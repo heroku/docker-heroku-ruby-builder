@@ -43,7 +43,7 @@ pub enum IndexEntryError {
 }
 
 /// Full index file
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq, PartialOrd, Ord)]
 pub struct RawIndex(String);
 
 impl Debug for RawIndex {
