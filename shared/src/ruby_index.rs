@@ -46,13 +46,6 @@ pub enum IndexError {
     #[error("Invalid url for `{0}`: {1}")]
     InvalidUrl(RubyDownloadVersion, UrlParseError),
 
-    #[error("Ruby `{version}` URL expected to match `{expected}` but was `{listed}`")]
-    UrlMismatch {
-        version: RubyDownloadVersion,
-        listed: String,
-        expected: Url,
-    },
-
     #[error(
         "Ruby `{version}` was listed without a tgz URL\nExpected: {expected}\nFound:\n{}",
         .urls.iter().map(|url| format!("  - {url}")).collect::<Vec<_>>().join("\n"),
@@ -186,48 +179,6 @@ fn ruby_url_row(
     } else {
         Ok(None)
     }
-}
-
-/// Returns `None` for rows that are not a `.tar.gz` of a Ruby 2.0+ release.
-fn index_version(
-    row: &str,
-    minimum_version: &MajorMinor,
-) -> Result<Option<RubyDownloadVersion>, IndexError> {
-    let mut columns = row.split('\t');
-    let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
-        return Err(IndexError::RowMissingColumn(RawRow(row.to_string())));
-    };
-    if !url.ends_with(".tar.gz") {
-        return Ok(None);
-    }
-
-    let raw_version = name
-        .strip_prefix("ruby-")
-        .ok_or_else(|| IndexError::RowUnexpectedName(RawRow(row.to_string())))?;
-    let major = raw_version
-        .split_once('.')
-        .and_then(|(major, _)| major.parse::<u32>().ok());
-    if major.is_some_and(|major| major < minimum_version.major) {
-        return Ok(None);
-    }
-
-    let version =
-        RubyDownloadVersion::new(raw_version).map_err(|source| IndexError::CannotParse {
-            row: RawRow(row.to_string()),
-            source,
-        })?;
-    if &MajorMinor::from(&version) < minimum_version {
-        return Ok(None);
-    }
-    let expected = version.download_url();
-    if url != expected.to_string() {
-        return Err(IndexError::UrlMismatch {
-            version,
-            listed: url.to_string(),
-            expected,
-        });
-    }
-    Ok(Some(version))
 }
 
 #[cfg(test)]
