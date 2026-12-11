@@ -63,6 +63,7 @@ pub mod jruby_version;
 mod major_minor;
 pub mod maybe_err;
 pub mod non_empty;
+pub mod ruby_index;
 pub mod ruby_lang;
 pub mod s3;
 
