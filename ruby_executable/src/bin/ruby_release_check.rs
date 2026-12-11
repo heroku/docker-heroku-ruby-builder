@@ -1,19 +1,16 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
-use shared::RubyDownloadVersion;
-use shared::github::{self, GitHubTokenArg};
 use shared::maybe_err::ResultVec;
-use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
+use shared::ruby_index::{INDEX_URL, fetch_index, known_versions};
 use shared::s3::s3_presence;
+use shared::{MajorMinor, RubyDownloadVersion};
+use std::collections::BTreeSet;
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
 #[derive(Parser, Debug)]
 #[command(about = "Check for Ruby releases missing from Heroku S3")]
 struct Args {
-    #[command(flatten)]
-    github: GitHubTokenArg,
-
     /// Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be checked.
     #[arg(long = "minimum-version", default_value_t = shared::MIN_RUBY_VERSION.clone())]
     minimum_version: RubyDownloadVersion,
@@ -29,12 +26,12 @@ fn version_gte(version: &RubyDownloadVersion, minimum: &RubyDownloadVersion) -> 
     version_tuple >= minimum_tuple
 }
 
-fn retain_releases_gte(
-    releases: &[RubyDownloadVersion],
+fn retain_releases_gte<'a>(
+    releases: impl IntoIterator<Item = &'a RubyDownloadVersion>,
     minimum: &RubyDownloadVersion,
 ) -> Vec<RubyDownloadVersion> {
     releases
-        .iter()
+        .into_iter()
         .filter(|version| version_gte(version, minimum))
         .cloned()
         .collect()
@@ -55,16 +52,25 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
     print::h2("Checking for new Ruby releases");
     print::bullet(format!("Minimum version: {}", args.minimum_version));
 
+    let minimum_major_minor = MajorMinor::from(&args.minimum_version);
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    print::h2(format!("Fetching releases from {}", *RELEASES_URL));
-    let releases = match github::get_raw_with_retry(&RELEASES_URL, &args.github.token).await {
-        Ok(response) => ruby_lang_versions(response.body).unwrap_drain_errs(&mut errors),
+    print::h2(format!("Fetching releases from {}", *INDEX_URL));
+    let releases = match fetch_index().await {
+        Ok(body) => {
+            let (releases, e) = known_versions(&body, &minimum_major_minor);
+            errors.extend(e.into_iter().map(Box::<dyn Error>::from));
+            releases
+        }
         Err(e) => {
             errors.push(e.into());
-            Vec::new()
+            BTreeSet::new()
         }
     };
-    print::bullet(format!("Found {} total releases", releases.len()));
+    print::bullet(format!(
+        "Found {} total releases (>= {})",
+        releases.len(),
+        minimum_major_minor
+    ));
 
     let versions_to_check = retain_releases_gte(&releases, &args.minimum_version);
 
@@ -199,11 +205,9 @@ mod tests {
         insta::assert_snapshot!(shared::help(Args::command(), &[]), @r"
         Check for Ruby releases missing from Heroku S3
 
-        Usage: ruby_release_check [OPTIONS] --gh-token <TOKEN> --output <OUTPUT>
+        Usage: ruby_release_check [OPTIONS] --output <OUTPUT>
 
         Options:
-              --gh-token <TOKEN>
-                  GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
               --minimum-version <MINIMUM_VERSION>
                   Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be checked [default: 3.2.1]
               --output <OUTPUT>
