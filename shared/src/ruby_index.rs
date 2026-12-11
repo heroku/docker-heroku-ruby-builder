@@ -37,7 +37,7 @@ pub enum IndexEntryError {
     UrlMismatch {
         version: RubyDownloadVersion,
         listed: String,
-        expected: String,
+        expected: Url,
     },
 }
 
@@ -110,7 +110,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
             source,
         })?;
     let expected = version.download_url();
-    if url != expected {
+    if url != expected.to_string() {
         return Err(IndexEntryError::UrlMismatch {
             version,
             listed: url.to_string(),

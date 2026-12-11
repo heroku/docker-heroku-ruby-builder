@@ -257,11 +257,11 @@ pub fn parse_url(input: &str) -> Result<Url, UrlParseError> {
     })
 }
 
-pub async fn download_tar(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
+pub async fn download_tar(url: &Url, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     with_retries(|| download_tar_inner(url, path)).await
 }
 
-async fn download_tar_inner(url: &str, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
+async fn download_tar_inner(url: &Url, path: &TarDownloadPath) -> Result<HeaderMap, Error> {
     use tokio::io::AsyncWriteExt;
 
     let client = reqwest::Client::builder()
@@ -269,7 +269,7 @@ async fn download_tar_inner(url: &str, path: &TarDownloadPath) -> Result<HeaderM
         .build()
         .map_err(Error::FailedRequest)?;
     let mut response = client
-        .get(url)
+        .get(url.clone())
         .send()
         .await
         .map_err(Error::FailedRequest)?
@@ -527,7 +527,7 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_download_tar() {
         let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = format!("http://{}", server.server_addr());
+        let addr = parse_url(&format!("http://{}", server.server_addr())).unwrap();
 
         let response = Response::from_string("Hello, world!");
         thread::spawn(move || {
@@ -549,7 +549,7 @@ mod test {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_download_tar_404() {
         let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = format!("http://{}", server.server_addr());
+        let addr = parse_url(&format!("http://{}", server.server_addr())).unwrap();
 
         let response = Response::empty(tiny_http::StatusCode(404));
         thread::spawn(move || {
@@ -605,20 +605,27 @@ mod test {
     #[test]
     fn test_ruby_download_url() {
         assert_eq!(
-            "https://cache.ruby-lang.org/pub/ruby/3.0/ruby-3.0.2.tar.gz".to_string(),
-            RubyDownloadVersion::new("3.0.2").unwrap().download_url()
-        );
-
-        assert_eq!(
-            "https://cache.ruby-lang.org/pub/ruby/3.1/ruby-3.1.2.tar.gz".to_string(),
-            RubyDownloadVersion::new("3.1.2").unwrap().download_url()
-        );
-
-        assert_eq!(
-            "https://cache.ruby-lang.org/pub/ruby/3.1/ruby-3.1.2-preview1.tar.gz".to_string(),
-            RubyDownloadVersion::new("3.1.2-preview1")
+            "https://cache.ruby-lang.org/pub/ruby/3.0/ruby-3.0.2.tar.gz",
+            &RubyDownloadVersion::new("3.0.2")
                 .unwrap()
                 .download_url()
+                .to_string()
+        );
+
+        assert_eq!(
+            "https://cache.ruby-lang.org/pub/ruby/3.1/ruby-3.1.2.tar.gz",
+            &RubyDownloadVersion::new("3.1.2")
+                .unwrap()
+                .download_url()
+                .to_string()
+        );
+
+        assert_eq!(
+            "https://cache.ruby-lang.org/pub/ruby/3.1/ruby-3.1.2-preview1.tar.gz",
+            &RubyDownloadVersion::new("3.1.2-preview1")
+                .unwrap()
+                .download_url()
+                .to_string()
         );
     }
 

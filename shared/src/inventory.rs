@@ -661,7 +661,7 @@ async fn download_sha256(url: &Url) -> Result<ChecksumDownload, ChecksumError> {
     })?;
     let path = temp.path().join("file.tar");
 
-    let headers = download_tar(url.as_str(), &TarDownloadPath(path.clone()))
+    let headers = download_tar(url, &TarDownloadPath(path.clone()))
         .await
         .map_err(|source| ChecksumError::Download {
             url: boxed_url(),

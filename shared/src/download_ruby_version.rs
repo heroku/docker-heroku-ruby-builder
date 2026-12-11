@@ -1,5 +1,5 @@
 use crate::s3::s3_url;
-use crate::{BuildTarget, Error, MajorMinor, output_ruby_tar_path};
+use crate::{BuildTarget, Error, MajorMinor, output_ruby_tar_path, parse_url};
 use gem_version::GemVersion;
 use reqwest::Url;
 use std::cmp::Ordering;
@@ -208,12 +208,13 @@ impl RubyDownloadVersion {
         format!("ruby-{self}")
     }
 
-    pub fn download_url(&self) -> String {
-        format!(
+    pub fn download_url(&self) -> Url {
+        parse_url(&format!(
             "https://cache.ruby-lang.org/pub/ruby/{major}.{minor}/ruby-{self}.tar.gz",
             major = self.major,
             minor = self.minor,
-        )
+        ))
+        .expect("hardcoded format is valid url scheme")
     }
 
     pub fn tar_url(&self, target: &BuildTarget) -> Url {
@@ -252,7 +253,7 @@ mod test {
         assert_eq!(bundler.to_string(), "4.1.0-preview1");
         assert_eq!(bundler.bundler_format(), "4.1.0.preview1");
         assert_eq!(
-            bundler.download_url(),
+            &bundler.download_url().to_string(),
             "https://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0-preview1.tar.gz"
         );
     }
