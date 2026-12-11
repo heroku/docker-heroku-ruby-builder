@@ -17,11 +17,11 @@ pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
 /// Releases before Ruby 2.0 use names like `1.1b9_01` and `1.9.0-0` that are not `major.minor.patch` versions.
 const FIRST_PARSED_MAJOR: u32 = 2;
 
-const HEADER: &str = "name\turl";
+const HEADER: [&str; 2] = ["name", "url"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexEntryError {
-    #[error("expected index to start with a `{HEADER}` header but it started with {0:?}")]
+    #[error("expected index header to start with `name` and `url` columns but it was {0:?}")]
     MissingHeader(String),
 
     #[error("expected a `name` and `url` column in index row {0:?}")]
@@ -72,7 +72,7 @@ pub async fn fetch_index() -> Result<String, Error> {
 pub fn index_versions(body: &str) -> ResultVec<RubyDownloadVersion, IndexEntryError> {
     let mut lines = body.lines();
     match lines.next() {
-        Some(header) if header.starts_with(HEADER) => lines
+        Some(header) if header.split('\t').take(2).eq(HEADER) => lines
             .filter(|row| !row.trim().is_empty())
             .filter_map(|row| index_version(row).transpose())
             .collect(),
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn index_versions_errors_without_header() {
-        for body in ["", "<html>Not Found</html>"] {
+        for body in ["", "<html>Not Found</html>", "name\turlx\tsha1"] {
             let (versions, errors) = versions(body);
             assert!(versions.is_empty());
             assert_matches!(&errors[..], [IndexEntryError::MissingHeader(_)], "{body:?}");
