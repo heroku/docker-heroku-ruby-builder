@@ -251,6 +251,18 @@ mod tests {
     }
 
     #[test]
+    fn known_versions_errors_on_invalid_url() {
+        let body = indoc::indoc! {"
+            name\turl\tsha1\tsha256\tsha512
+            ruby-4.0.5\tnot a url\ta\tb\tc
+        "};
+
+        let (versions, errors) = versions(body);
+        assert!(versions.is_empty());
+        assert_matches!(&errors[..], [IndexError::InvalidUrl(..)]);
+    }
+
+    #[test]
     fn known_versions_errors_on_malformed_rows() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
