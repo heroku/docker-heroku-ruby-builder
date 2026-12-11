@@ -118,7 +118,7 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
+pub fn known_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
     let RawIndex(body) = body;
     let mut versions = BTreeSet::new();
     let mut errors = Vec::new();
@@ -215,12 +215,12 @@ mod tests {
     use std::assert_matches;
 
     fn versions(body: &str) -> (Vec<String>, Vec<IndexError>) {
-        let (versions, errors) = index_versions(&RawIndex(body.to_string()));
+        let (versions, errors) = known_versions(&RawIndex(body.to_string()));
         (versions.iter().map(ToString::to_string).collect(), errors)
     }
 
     #[test]
-    fn index_versions_reads_tar_gz_rows() {
+    fn known_versions_reads_tar_gz_rows() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.0.10\thttps://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.10.tar.gz\ta\tb\tc
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn index_versions_skips_releases_before_ruby_2() {
+    fn known_versions_skips_releases_before_ruby_2() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-0.49\thttps://cache.ruby-lang.org/pub/ruby/1.0/ruby-0.49.tar.gz\ta\tb\tc
@@ -251,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn index_versions_returns_partial_result_on_parse_failure() {
+    fn known_versions_returns_partial_result_on_parse_failure() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.doesnotparse.5\thttps://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.doesnotparse.5.tar.gz\ta\tb\tc
@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn index_versions_errors_when_url_is_not_the_download_url() {
+    fn known_versions_errors_when_url_is_not_the_download_url() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.0.5\thttps://example.com/ruby-4.0.5.tar.gz\ta\tb\tc
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn index_versions_errors_on_malformed_rows() {
+    fn known_versions_errors_on_malformed_rows() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.0.5
@@ -296,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn index_versions_errors_without_header() {
+    fn known_versions_errors_without_header() {
         for body in ["", "<html>Not Found</html>", "name\turlx\tsha1"] {
             let (versions, errors) = versions(body);
             assert!(versions.is_empty());
