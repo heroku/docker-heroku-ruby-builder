@@ -6,7 +6,7 @@
 use crate::maybe_err::ResultVec;
 use crate::{Error, RubyDownloadVersion, parse_url, with_retries};
 use reqwest::Url;
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -22,17 +22,17 @@ const HEADER: [&str; 2] = ["name", "url"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexEntryError {
-    #[error("expected index header to start with `name` and `url` columns but it was {0:?}")]
-    MissingHeader(String),
+    #[error("expected index header to start with `name` and `url` columns but it was `{0}`")]
+    MissingHeader(RawRow),
 
-    #[error("expected a `name` and `url` column in index row {0:?}")]
-    RowMissingColumn(String),
+    #[error("expected a `name` and `url` column in index row `{0}`")]
+    RowMissingColumn(RawRow),
 
-    #[error("expected index name to start with `ruby-` in row {0:?}")]
-    RowUnexpectedName(String),
+    #[error("expected index name to start with `ruby-` in row `{0}`")]
+    RowUnexpectedName(RawRow),
 
-    #[error("cannot parse a Ruby version from index row {row:?}: {source}")]
-    CannotParse { row: String, source: Error },
+    #[error("cannot parse a Ruby version from index\nrow: `{row}`\nerror: {source}")]
+    CannotParse { row: RawRow, source: Error },
 
     #[error("Ruby {version} is listed at {listed} in the index but is downloaded from {expected}")]
     UrlMismatch {
@@ -61,6 +61,16 @@ impl Debug for RawIndex {
             tail.join("\n")
         );
         f.debug_tuple("RawIndex").field(&shown).finish()
+    }
+}
+
+/// One row of the index file
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+pub struct RawRow(String);
+
+impl Display for RawRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(&self.0, f)
     }
 }
 
@@ -101,9 +111,9 @@ pub fn index_versions(body: &RawIndex) -> ResultVec<RubyDownloadVersion, IndexEn
             .filter(|row| !row.trim().is_empty())
             .filter_map(|row| index_version(row).transpose())
             .collect(),
-        header => vec![Err(IndexEntryError::MissingHeader(
+        header => vec![Err(IndexEntryError::MissingHeader(RawRow(
             header.unwrap_or_default().to_string(),
-        ))]
+        )))]
         .into_iter()
         .collect(),
     }
@@ -113,7 +123,7 @@ pub fn index_versions(body: &RawIndex) -> ResultVec<RubyDownloadVersion, IndexEn
 fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryError> {
     let mut columns = row.split('\t');
     let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
-        return Err(IndexEntryError::RowMissingColumn(row.to_string()));
+        return Err(IndexEntryError::RowMissingColumn(RawRow(row.to_string())));
     };
     if !url.ends_with(".tar.gz") {
         return Ok(None);
@@ -121,7 +131,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
 
     let raw_version = name
         .strip_prefix("ruby-")
-        .ok_or_else(|| IndexEntryError::RowUnexpectedName(row.to_string()))?;
+        .ok_or_else(|| IndexEntryError::RowUnexpectedName(RawRow(row.to_string())))?;
     let major = raw_version
         .split_once('.')
         .and_then(|(major, _)| major.parse::<u32>().ok());
@@ -131,7 +141,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
 
     let version =
         RubyDownloadVersion::new(raw_version).map_err(|source| IndexEntryError::CannotParse {
-            row: row.to_string(),
+            row: RawRow(row.to_string()),
             source,
         })?;
     let expected = version.download_url();
