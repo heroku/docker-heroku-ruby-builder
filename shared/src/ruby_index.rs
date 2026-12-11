@@ -33,7 +33,7 @@ const FIRST_PARSED_MAJOR: u32 = 2;
 const HEADER: [&str; 2] = ["name", "url"];
 
 #[derive(Debug, thiserror::Error)]
-pub enum IndexEntryError {
+pub enum IndexError {
     #[error("expected index header to start with `name` and `url` columns but it was `{0}`")]
     MissingHeader(RawRow),
 
@@ -118,7 +118,7 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexEntryError>) {
+pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
     let RawIndex(body) = body;
     let mut versions = BTreeSet::new();
     let mut errors = Vec::new();
@@ -135,7 +135,7 @@ pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<In
             }
         }
     } else {
-        errors.push(IndexEntryError::MissingHeader(RawRow(header.to_string())));
+        errors.push(IndexError::MissingHeader(RawRow(header.to_string())));
     }
     (versions, errors)
 }
@@ -143,14 +143,14 @@ pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<In
 fn ruby_url_row(
     row: &str,
     minimum_version: &MajorMinor,
-) -> Result<Option<(RubyDownloadVersion, Url)>, IndexEntryError> {
+) -> Result<Option<(RubyDownloadVersion, Url)>, IndexError> {
     let mut columns = row.split('\t');
     let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
-        return Err(IndexEntryError::RowMissingColumn(RawRow(row.to_string())));
+        return Err(IndexError::RowMissingColumn(RawRow(row.to_string())));
     };
     let raw_version = name
         .strip_prefix("ruby-")
-        .ok_or_else(|| IndexEntryError::RowUnexpectedName(RawRow(row.to_string())))?;
+        .ok_or_else(|| IndexError::RowUnexpectedName(RawRow(row.to_string())))?;
     let major = raw_version
         .split_once('.')
         .and_then(|(major, _)| major.parse::<u32>().ok());
@@ -159,14 +159,14 @@ fn ruby_url_row(
     }
 
     let version =
-        RubyDownloadVersion::new(raw_version).map_err(|source| IndexEntryError::CannotParse {
+        RubyDownloadVersion::new(raw_version).map_err(|source| IndexError::CannotParse {
             row: RawRow(row.to_string()),
             source,
         })?;
 
     if &MajorMinor::from(&version) >= minimum_version {
-        let url = parse_url(url)
-            .map_err(|source| IndexEntryError::InvalidUrl(version.clone(), source))?;
+        let url =
+            parse_url(url).map_err(|source| IndexError::InvalidUrl(version.clone(), source))?;
         Ok(Some((version, url)))
     } else {
         Ok(None)
@@ -174,10 +174,10 @@ fn ruby_url_row(
 }
 
 /// Returns `None` for rows that are not a `.tar.gz` of a Ruby 2.0+ release.
-fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryError> {
+fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexError> {
     let mut columns = row.split('\t');
     let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
-        return Err(IndexEntryError::RowMissingColumn(RawRow(row.to_string())));
+        return Err(IndexError::RowMissingColumn(RawRow(row.to_string())));
     };
     if !url.ends_with(".tar.gz") {
         return Ok(None);
@@ -185,7 +185,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
 
     let raw_version = name
         .strip_prefix("ruby-")
-        .ok_or_else(|| IndexEntryError::RowUnexpectedName(RawRow(row.to_string())))?;
+        .ok_or_else(|| IndexError::RowUnexpectedName(RawRow(row.to_string())))?;
     let major = raw_version
         .split_once('.')
         .and_then(|(major, _)| major.parse::<u32>().ok());
@@ -194,13 +194,13 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexEntryErr
     }
 
     let version =
-        RubyDownloadVersion::new(raw_version).map_err(|source| IndexEntryError::CannotParse {
+        RubyDownloadVersion::new(raw_version).map_err(|source| IndexError::CannotParse {
             row: RawRow(row.to_string()),
             source,
         })?;
     let expected = version.download_url();
     if url != expected.to_string() {
-        return Err(IndexEntryError::UrlMismatch {
+        return Err(IndexError::UrlMismatch {
             version,
             listed: url.to_string(),
             expected,
@@ -214,7 +214,7 @@ mod tests {
     use super::*;
     use std::assert_matches;
 
-    fn versions(body: &str) -> (Vec<String>, Vec<IndexEntryError>) {
+    fn versions(body: &str) -> (Vec<String>, Vec<IndexError>) {
         let (versions, errors) = index_versions(&RawIndex(body.to_string()));
         (versions.iter().map(ToString::to_string).collect(), errors)
     }
@@ -261,7 +261,7 @@ mod tests {
         let (versions, errors) = versions(body);
         assert_eq!(versions, vec!["4.0.5"]);
         assert_eq!(1, errors.len());
-        assert_matches!(&errors[0], IndexEntryError::CannotParse { .. });
+        assert_matches!(&errors[0], IndexError::CannotParse { .. });
     }
 
     #[test]
@@ -273,7 +273,7 @@ mod tests {
 
         let (versions, errors) = versions(body);
         assert!(versions.is_empty());
-        assert_matches!(&errors[..], [IndexEntryError::UrlMismatch { .. }]);
+        assert_matches!(&errors[..], [IndexError::UrlMismatch { .. }]);
     }
 
     #[test]
@@ -289,8 +289,8 @@ mod tests {
         assert_matches!(
             &errors[..],
             [
-                IndexEntryError::RowMissingColumn(_),
-                IndexEntryError::RowUnexpectedName(_)
+                IndexError::RowMissingColumn(_),
+                IndexError::RowUnexpectedName(_)
             ]
         );
     }
@@ -300,7 +300,7 @@ mod tests {
         for body in ["", "<html>Not Found</html>", "name\turlx\tsha1"] {
             let (versions, errors) = versions(body);
             assert!(versions.is_empty());
-            assert_matches!(&errors[..], [IndexEntryError::MissingHeader(_)], "{body:?}");
+            assert_matches!(&errors[..], [IndexError::MissingHeader(_)], "{body:?}");
         }
     }
 }
