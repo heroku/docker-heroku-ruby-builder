@@ -5,7 +5,7 @@
 
 use crate::{Error, MajorMinor, RubyDownloadVersion, UrlParseError, parse_url, with_retries};
 use reqwest::Url;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -51,6 +51,16 @@ pub enum IndexError {
         version: RubyDownloadVersion,
         listed: String,
         expected: Url,
+    },
+
+    #[error(
+        "Ruby `{version}` was listed without a tgz URL\nExpected: {expected}\nFound:\n{}",
+        .urls.iter().map(|url| format!("  - {url}")).collect::<Vec<_>>().join("\n"),
+        expected = .version.download_url(),
+    )]
+    MissingTgz {
+        version: RubyDownloadVersion,
+        urls: Vec<Url>,
     },
 }
 
@@ -112,23 +122,20 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
     .map_err(Error::FailedRequest)
 }
 
-/// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
-///
-/// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
 pub fn known_versions(
     body: &RawIndex,
     minimum_version: &MajorMinor,
 ) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
     let RawIndex(body) = body;
-    let mut versions = BTreeSet::new();
+    let mut versions: BTreeMap<RubyDownloadVersion, Vec<Url>> = BTreeMap::new();
     let mut errors = Vec::new();
     let mut lines = body.lines();
     let header = lines.next().unwrap_or_default();
     if header.split('\t').take(2).eq(HEADER) {
         for row in lines.filter(|row| !row.trim().is_empty()) {
-            match index_version(row, minimum_version) {
-                Ok(Some(version)) => {
-                    versions.insert(version);
+            match ruby_url_row(row, minimum_version) {
+                Ok(Some((version, url))) => {
+                    versions.entry(version).or_default().push(url);
                 }
                 Ok(None) => {}
                 Err(error) => errors.push(error),
@@ -137,7 +144,15 @@ pub fn known_versions(
     } else {
         errors.push(IndexError::MissingHeader(RawRow(header.to_string())));
     }
-    (versions, errors)
+    let (with_tgz, without_tgz): (BTreeMap<_, _>, BTreeMap<_, _>) = versions
+        .into_iter()
+        .partition(|(version, urls)| urls.contains(&version.download_url()));
+    errors.extend(
+        without_tgz
+            .into_iter()
+            .map(|(version, urls)| IndexError::MissingTgz { version, urls }),
+    );
+    (with_tgz.into_keys().collect(), errors)
 }
 
 fn ruby_url_row(
@@ -272,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn known_versions_errors_when_url_is_not_the_download_url() {
+    fn known_versions_errors_when_tgz_url_is_not_the_download_url() {
         let body = indoc::indoc! {"
             name\turl\tsha1\tsha256\tsha512
             ruby-4.0.5\thttps://example.com/ruby-4.0.5.tar.gz\ta\tb\tc
@@ -280,7 +295,7 @@ mod tests {
 
         let (versions, errors) = versions(body);
         assert!(versions.is_empty());
-        assert_matches!(&errors[..], [IndexError::UrlMismatch { .. }]);
+        assert_matches!(&errors[..], [IndexError::MissingTgz { .. }]);
     }
 
     #[test]
@@ -309,6 +324,24 @@ mod tests {
             assert!(versions.is_empty());
             assert_matches!(&errors[..], [IndexError::MissingHeader(_)], "{body:?}");
         }
+    }
+
+    #[test]
+    fn known_versions_errors_when_release_has_no_tgz() {
+        let body = indoc::indoc! {"
+            name\turl\tsha1\tsha256\tsha512
+            ruby-4.0.5\thttps://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.5.tar.gz\ta\tb\tc
+            ruby-4.1.0\thttps://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0.tar.xz\ta\tb\tc
+            ruby-4.1.0\thttps://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0.zip\ta\tb\tc
+        "};
+
+        let (versions, errors) = versions(body);
+        assert_eq!(versions, vec!["4.0.5"]);
+        assert_matches!(
+            &errors[..],
+            [IndexError::MissingTgz { version, urls, .. }]
+                if version.to_string() == "4.1.0" && urls.len() == 2
+        );
     }
 
     #[test]
