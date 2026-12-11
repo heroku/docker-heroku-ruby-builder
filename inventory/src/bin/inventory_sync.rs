@@ -153,10 +153,11 @@ async fn ruby_call(
     let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
+    let minimum_major_minor = MajorMinor::from(min_ruby);
     print::bullet(format!("Fetching releases from {}", *INDEX_URL));
     let releases = match fetch_index().await {
         Ok(body) => {
-            let (releases, e) = known_versions(&body, &MajorMinor::from(min_ruby));
+            let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
             releases
         }
@@ -166,7 +167,11 @@ async fn ruby_call(
         }
     };
 
-    print::bullet(format!("Found {} total releases", releases.len()));
+    print::bullet(format!(
+        "Found {} total releases (>= {})",
+        releases.len(),
+        minimum_major_minor
+    ));
 
     print::bullet("Checking stale builds");
     let (found, last_modified_errors) = ruby_last_modified(&held.keys().cloned().collect()).await;

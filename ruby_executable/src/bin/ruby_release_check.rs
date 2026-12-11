@@ -52,11 +52,12 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
     print::h2("Checking for new Ruby releases");
     print::bullet(format!("Minimum version: {}", args.minimum_version));
 
+    let minimum_major_minor = MajorMinor::from(&args.minimum_version);
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     print::h2(format!("Fetching releases from {}", *INDEX_URL));
     let releases = match fetch_index().await {
         Ok(body) => {
-            let (releases, e) = known_versions(&body, &MajorMinor::from(&args.minimum_version));
+            let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
             releases
         }
@@ -65,7 +66,11 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
             BTreeSet::new()
         }
     };
-    print::bullet(format!("Found {} total releases", releases.len()));
+    print::bullet(format!(
+        "Found {} total releases (>= {})",
+        releases.len(),
+        minimum_major_minor
+    ));
 
     let versions_to_check = retain_releases_gte(&releases, &args.minimum_version);
 
