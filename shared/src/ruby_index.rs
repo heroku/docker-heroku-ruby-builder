@@ -22,6 +22,7 @@ use std::time::Duration;
 /// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.tar.xz	9e070a8a78e6faa35382360b47526042657b236d	6ff9d2d6e75f5a6f997222ecc45f79209d663737eceb3689d1f42ab952673fb7	cccc041379fd4e46a736a5c10ccf81627766a7175113c34754797b915bebcd0ce821d9cd7b42cc616b0a1f9ee38eee5ab7560c1840fa6672819c293e498a3f6f
 /// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.zip	5edc7ce0adc2851a355673a5bb42b75efd4cf2b2	508bc83baed022c20671d69dd264e6783d61b89767b5d387c0f8efea00b62219	b5db7ba616c56bdac9a61362d88d6350c8a8b59b5d812c1395476db73cb60fb403994e0bc3285aa2f57acbef3e30bcfce4bee4c5c8433b39d8f0a7c6dbb9bd29
 /// ```
+#[expect(clippy::tabs_in_doc_comments)]
 pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
     parse_url("https://cache.ruby-lang.org/pub/ruby/index.txt")
         .expect("internal literal should be a valid URL")
