@@ -6,12 +6,12 @@ use clap::builder::TypedValueParser;
 use clap::{ArgAction, Parser};
 use fs_err as fs;
 use jruby_executable::{github_releases, jruby_build_properties};
-use shared::github::{self, GitHubToken, GitHubTokenArg};
+use shared::github::{GitHubToken, GitHubTokenArg};
 use shared::inventory::{
     RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
 };
 use shared::jruby_version::JRubyKeys;
-use shared::ruby_lang::{RELEASES_URL, ruby_lang_versions};
+use shared::ruby_index::{INDEX_URL, fetch_index, index_versions};
 use shared::s3::s3_url_exists;
 use shared::{BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,7 +62,6 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
     if let Err(e) = ruby_call(
         &args.ruby_inventory,
         &args.min_ruby_version,
-        &args.github.token,
         args.rebuild_checksums,
     )
     .await
@@ -146,7 +145,6 @@ async fn ruby_last_modified(
 async fn ruby_call(
     ruby_inventory: &Path,
     min_ruby: &RubyDownloadVersion,
-    gh_token: &GitHubToken,
     rebuild_checksums: RebuildChecksums,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
@@ -155,9 +153,9 @@ async fn ruby_call(
     let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
-    print::bullet(format!("Fetching releases from {}", *RELEASES_URL));
-    let releases = match github::get_raw_with_retry(&RELEASES_URL, gh_token).await {
-        Ok(response) => ruby_lang_versions(response.body).unwrap_drain_errs(&mut errors),
+    print::bullet(format!("Fetching releases from {}", *INDEX_URL));
+    let releases = match fetch_index().await {
+        Ok(body) => index_versions(&body).unwrap_drain_errs(&mut errors),
         Err(e) => {
             errors.push(e.into());
             Vec::new()
