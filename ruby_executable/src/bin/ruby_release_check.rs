@@ -54,7 +54,11 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     print::h2(format!("Fetching releases from {}", *INDEX_URL));
     let releases = match fetch_index().await {
-        Ok(body) => index_versions(&body).unwrap_drain_errs(&mut errors),
+        Ok(body) => {
+            let (releases, e) = index_versions(&body);
+            errors.extend(e.into_iter().map(Box::<dyn Error>::from));
+            releases
+        }
         Err(e) => {
             errors.push(e.into());
             Vec::new()

@@ -114,20 +114,24 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn index_versions(body: &RawIndex) -> ResultVec<RubyDownloadVersion, IndexEntryError> {
+pub fn index_versions(body: &RawIndex) -> (Vec<RubyDownloadVersion>, Vec<IndexEntryError>) {
     let RawIndex(body) = body;
+    let mut versions = Vec::new();
+    let mut errors = Vec::new();
     let mut lines = body.lines();
-    match lines.next() {
-        Some(header) if header.split('\t').take(2).eq(HEADER) => lines
-            .filter(|row| !row.trim().is_empty())
-            .filter_map(|row| index_version(row).transpose())
-            .collect(),
-        header => vec![Err(IndexEntryError::MissingHeader(RawRow(
-            header.unwrap_or_default().to_string(),
-        )))]
-        .into_iter()
-        .collect(),
+    let header = lines.next().unwrap_or_default();
+    if header.split('\t').take(2).eq(HEADER) {
+        for row in lines.filter(|row| !row.trim().is_empty()) {
+            match index_version(row) {
+                Ok(Some(version)) => versions.push(version),
+                Ok(None) => {}
+                Err(error) => errors.push(error),
+            }
+        }
+    } else {
+        errors.push(IndexEntryError::MissingHeader(RawRow(header.to_string())));
     }
+    (versions, errors)
 }
 
 /// Returns `None` for rows that are not a `.tar.gz` of a Ruby 2.0+ release.
@@ -172,13 +176,8 @@ mod tests {
     use std::assert_matches;
 
     fn versions(body: &str) -> (Vec<String>, Vec<IndexEntryError>) {
-        let mut errors = Vec::new();
-        let versions = index_versions(&RawIndex(body.to_string()))
-            .unwrap_drain_errs(&mut errors)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        (versions, errors)
+        let (versions, errors) = index_versions(&RawIndex(body.to_string()));
+        (versions.iter().map(ToString::to_string).collect(), errors)
     }
 
     #[test]
