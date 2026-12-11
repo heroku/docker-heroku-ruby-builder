@@ -3,13 +3,24 @@
 //! Ruby Core's release automation updates the index and purges its CDN cache after each upload, so a listed
 //! release has a downloadable tarball.
 
-use crate::maybe_err::ResultVec;
 use crate::{Error, RubyDownloadVersion, parse_url, with_retries};
 use reqwest::Url;
 use std::fmt::{Debug, Display};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+/// ```text
+/// name	url	sha1	sha256	sha512
+/// ruby-0.49	https://cache.ruby-lang.org/pub/ruby/1.0/ruby-0.49.tar.gz	f48c4e98aeb73b42a887466765d3199c509e0384	4ad1b6c76b19a04231598ecdf6a1ecf4ff1a32da48f6889a77d7b62c0b7ebde2	859951877c73dc7e8e2ba5f62464a43f49e4e6b808c6aa293fd52b78cbd99fd0f8f7612c7c530aeaaf8a8d9cd6d803c62f40557ec9505102c587cb88828b8203
+/// ruby-0.50	https://cache.ruby-lang.org/pub/ruby/1.0/ruby-0.50.tar.gz	ee169677848f57950d01ff6515c80f58d3d1063f	8311017f7a0e32c3039e689f7517b87215f4c128fde6808ed6d30e4c55450ee5	53bd9e86c85fc80be28c19807dac061bec944ee4f3f33c715599c52fbc2b13967545e9f752cd011f7eea47d7294d6f6a07a0bec9ddb1472eb878a05944c92b46
+/// ...
+/// ruby-4.0.3	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.3.tar.gz	619db0f25713a8f007d5889ae6e66ba0d31118e8	77964acc370d5c8375b9502e5ba6c13c03ef91ab9eb9f521c84fb42b9c9a6b0f	6fd12620869a9a36fa2e1cce302de42f429ab9e9fae1fe3b0901ca1a1b3a606a83feed87f4b76935beb715e8a750cf718f88afef2de4e866ad574b33abb12dbe
+/// ruby-4.0.3	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.3.tar.xz	faf1f3df171d2160116d190ca32b6b00e0338bfa	22cf6005d25bbe496b5ebe9224d63a1aaabfbfe02591bb5d612517c5a7836f29	5816fb264ce76df59f4bfe0cadceb45025fada2e61f2c14024d6b03f63d304820cddf94afcf82a4951fd12f3b0d9148683f856f3f2245d56042fc8407b6cbff5
+/// ruby-4.0.3	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.3.zip	d19d91723d7a19a34b860eee8544093f64c9d92f	a80f1a3162950cfc1ef70f066132005efbb817f7ab6f16dcc244e5f015aabbc2	48b18fc578b5d7cd362a549ff5091c749d0460122f5dc3701fd6dada8016253fe0e85c498e20943e1a7f360b1e9fd073939da00df4b0c8a1afdddc16c43e43bc
+/// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.tar.gz	3633db75e6b4848b509ecccc64704d8f4467f068	f35f6edfa3dabb3f723f9d0cf1906c6512ae77f4e412ab1e68cc6e91d230fa80	b0cc9af75ee25628483a32ecd5ea6477d637ee3c75795f411bc4ebde7d86ab754fddf96385cfc5955b9dbd016418cbd7178c82dad7876b2b7119238f5159ed3a
+/// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.tar.xz	9e070a8a78e6faa35382360b47526042657b236d	6ff9d2d6e75f5a6f997222ecc45f79209d663737eceb3689d1f42ab952673fb7	cccc041379fd4e46a736a5c10ccf81627766a7175113c34754797b915bebcd0ce821d9cd7b42cc616b0a1f9ee38eee5ab7560c1840fa6672819c293e498a3f6f
+/// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.zip	5edc7ce0adc2851a355673a5bb42b75efd4cf2b2	508bc83baed022c20671d69dd264e6783d61b89767b5d387c0f8efea00b62219	b5db7ba616c56bdac9a61362d88d6350c8a8b59b5d812c1395476db73cb60fb403994e0bc3285aa2f57acbef3e30bcfce4bee4c5c8433b39d8f0a7c6dbb9bd29
+/// ```
 pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
     parse_url("https://cache.ruby-lang.org/pub/ruby/index.txt")
         .expect("internal literal should be a valid URL")
