@@ -45,7 +45,7 @@ pub enum IndexEntryError {
     #[error("cannot parse a Ruby version from index\nrow: `{row}`\nerror: {source}")]
     CannotParse { row: RawRow, source: Error },
 
-    #[error("Ruby {version} is listed at {listed} in the index but is downloaded from {expected}")]
+    #[error("Ruby `{version}` URL expected to match `{expected}` but was `{listed}`")]
     UrlMismatch {
         version: RubyDownloadVersion,
         listed: String,
