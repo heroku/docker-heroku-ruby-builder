@@ -3,8 +3,9 @@
 //! Ruby Core's release automation updates the index and purges its CDN cache after each upload, so a listed
 //! release has a downloadable tarball.
 
-use crate::{Error, RubyDownloadVersion, parse_url, with_retries};
+use crate::{Error, MajorMinor, RubyDownloadVersion, UrlParseError, parse_url, with_retries};
 use reqwest::Url;
+use std::collections::BTreeSet;
 use std::fmt::{Debug, Display};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -44,6 +45,9 @@ pub enum IndexEntryError {
 
     #[error("cannot parse a Ruby version from index\nrow: `{row}`\nerror: {source}")]
     CannotParse { row: RawRow, source: Error },
+
+    #[error("Invalid url for `{0}`: {1}")]
+    InvalidUrl(RubyDownloadVersion, UrlParseError),
 
     #[error("Ruby `{version}` URL expected to match `{expected}` but was `{listed}`")]
     UrlMismatch {
@@ -114,16 +118,18 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn index_versions(body: &RawIndex) -> (Vec<RubyDownloadVersion>, Vec<IndexEntryError>) {
+pub fn index_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexEntryError>) {
     let RawIndex(body) = body;
-    let mut versions = Vec::new();
+    let mut versions = BTreeSet::new();
     let mut errors = Vec::new();
     let mut lines = body.lines();
     let header = lines.next().unwrap_or_default();
     if header.split('\t').take(2).eq(HEADER) {
         for row in lines.filter(|row| !row.trim().is_empty()) {
             match index_version(row) {
-                Ok(Some(version)) => versions.push(version),
+                Ok(Some(version)) => {
+                    versions.insert(version);
+                }
                 Ok(None) => {}
                 Err(error) => errors.push(error),
             }
@@ -132,6 +138,39 @@ pub fn index_versions(body: &RawIndex) -> (Vec<RubyDownloadVersion>, Vec<IndexEn
         errors.push(IndexEntryError::MissingHeader(RawRow(header.to_string())));
     }
     (versions, errors)
+}
+
+fn ruby_url_row(
+    row: &str,
+    minimum_version: &MajorMinor,
+) -> Result<Option<(RubyDownloadVersion, Url)>, IndexEntryError> {
+    let mut columns = row.split('\t');
+    let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
+        return Err(IndexEntryError::RowMissingColumn(RawRow(row.to_string())));
+    };
+    let raw_version = name
+        .strip_prefix("ruby-")
+        .ok_or_else(|| IndexEntryError::RowUnexpectedName(RawRow(row.to_string())))?;
+    let major = raw_version
+        .split_once('.')
+        .and_then(|(major, _)| major.parse::<u32>().ok());
+    if major.is_some_and(|major| major < minimum_version.major) {
+        return Ok(None);
+    }
+
+    let version =
+        RubyDownloadVersion::new(raw_version).map_err(|source| IndexEntryError::CannotParse {
+            row: RawRow(row.to_string()),
+            source,
+        })?;
+
+    if &MajorMinor::from(&version) >= minimum_version {
+        let url = parse_url(url)
+            .map_err(|source| IndexEntryError::InvalidUrl(version.clone(), source))?;
+        Ok(Some((version, url)))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Returns `None` for rows that are not a `.tar.gz` of a Ruby 2.0+ release.
@@ -192,7 +231,7 @@ mod tests {
         "};
 
         let (versions, errors) = versions(body);
-        assert_eq!(versions, vec!["4.0.10", "4.1.0-preview2", "2.0.0-p0"]);
+        assert_eq!(versions, vec!["2.0.0-p0", "4.0.10", "4.1.0-preview2"]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 

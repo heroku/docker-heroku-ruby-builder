@@ -5,6 +5,7 @@ use shared::RubyDownloadVersion;
 use shared::maybe_err::ResultVec;
 use shared::ruby_index::{INDEX_URL, fetch_index, index_versions};
 use shared::s3::s3_presence;
+use std::collections::BTreeSet;
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
 #[derive(Parser, Debug)]
@@ -25,12 +26,12 @@ fn version_gte(version: &RubyDownloadVersion, minimum: &RubyDownloadVersion) -> 
     version_tuple >= minimum_tuple
 }
 
-fn retain_releases_gte(
-    releases: &[RubyDownloadVersion],
+fn retain_releases_gte<'a>(
+    releases: impl IntoIterator<Item = &'a RubyDownloadVersion>,
     minimum: &RubyDownloadVersion,
 ) -> Vec<RubyDownloadVersion> {
     releases
-        .iter()
+        .into_iter()
         .filter(|version| version_gte(version, minimum))
         .cloned()
         .collect()
@@ -61,7 +62,7 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
         }
         Err(e) => {
             errors.push(e.into());
-            Vec::new()
+            BTreeSet::new()
         }
     };
     print::bullet(format!("Found {} total releases", releases.len()));

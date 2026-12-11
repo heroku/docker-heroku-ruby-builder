@@ -92,7 +92,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
 }
 
 fn ruby_builds_to_sync(
-    releases: Vec<RubyDownloadVersion>,
+    releases: impl IntoIterator<Item = RubyDownloadVersion>,
     held: BTreeSet<(RubyDownloadVersion, BuildTarget)>,
     min_ruby: &RubyDownloadVersion,
     rebuild_checksums: RebuildChecksums,
@@ -162,7 +162,7 @@ async fn ruby_call(
         }
         Err(e) => {
             errors.push(e.into());
-            Vec::new()
+            BTreeSet::new()
         }
     };
 
