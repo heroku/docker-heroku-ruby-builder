@@ -1,10 +1,10 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
-use shared::RubyDownloadVersion;
 use shared::maybe_err::ResultVec;
 use shared::ruby_index::{INDEX_URL, fetch_index, known_versions};
 use shared::s3::s3_presence;
+use shared::{MajorMinor, RubyDownloadVersion};
 use std::collections::BTreeSet;
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
@@ -56,7 +56,7 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
     print::h2(format!("Fetching releases from {}", *INDEX_URL));
     let releases = match fetch_index().await {
         Ok(body) => {
-            let (releases, e) = known_versions(&body);
+            let (releases, e) = known_versions(&body, &MajorMinor::from(&args.minimum_version));
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
             releases
         }

@@ -13,7 +13,7 @@ use shared::inventory::{
 use shared::jruby_version::JRubyKeys;
 use shared::ruby_index::{INDEX_URL, fetch_index, known_versions};
 use shared::s3::s3_url_exists;
-use shared::{BuildTarget, JRubyVersion, NonEmpty, RubyDownloadVersion, build_matrix};
+use shared::{BuildTarget, JRubyVersion, MajorMinor, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::num::NonZeroUsize;
@@ -156,7 +156,7 @@ async fn ruby_call(
     print::bullet(format!("Fetching releases from {}", *INDEX_URL));
     let releases = match fetch_index().await {
         Ok(body) => {
-            let (releases, e) = known_versions(&body);
+            let (releases, e) = known_versions(&body, &MajorMinor::from(min_ruby));
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
             releases
         }

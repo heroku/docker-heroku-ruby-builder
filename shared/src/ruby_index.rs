@@ -27,9 +27,6 @@ pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
         .expect("internal literal should be a valid URL")
 });
 
-/// Releases before Ruby 2.0 use names like `1.1b9_01` and `1.9.0-0` that are not `major.minor.patch` versions.
-const FIRST_PARSED_MAJOR: u32 = 2;
-
 const HEADER: [&str; 2] = ["name", "url"];
 
 #[derive(Debug, thiserror::Error)]
@@ -118,7 +115,10 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 /// Parses every Ruby 2.0+ release with a `.tar.gz` source tarball from the tab separated body of [`INDEX_URL`].
 ///
 /// Fault tolerant. A row that cannot be parsed becomes an error without dropping the other releases.
-pub fn known_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
+pub fn known_versions(
+    body: &RawIndex,
+    minimum_version: &MajorMinor,
+) -> (BTreeSet<RubyDownloadVersion>, Vec<IndexError>) {
     let RawIndex(body) = body;
     let mut versions = BTreeSet::new();
     let mut errors = Vec::new();
@@ -126,7 +126,7 @@ pub fn known_versions(body: &RawIndex) -> (BTreeSet<RubyDownloadVersion>, Vec<In
     let header = lines.next().unwrap_or_default();
     if header.split('\t').take(2).eq(HEADER) {
         for row in lines.filter(|row| !row.trim().is_empty()) {
-            match index_version(row) {
+            match index_version(row, minimum_version) {
                 Ok(Some(version)) => {
                     versions.insert(version);
                 }
@@ -174,7 +174,10 @@ fn ruby_url_row(
 }
 
 /// Returns `None` for rows that are not a `.tar.gz` of a Ruby 2.0+ release.
-fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexError> {
+fn index_version(
+    row: &str,
+    minimum_version: &MajorMinor,
+) -> Result<Option<RubyDownloadVersion>, IndexError> {
     let mut columns = row.split('\t');
     let (Some(name), Some(url)) = (columns.next(), columns.next()) else {
         return Err(IndexError::RowMissingColumn(RawRow(row.to_string())));
@@ -189,7 +192,7 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexError> {
     let major = raw_version
         .split_once('.')
         .and_then(|(major, _)| major.parse::<u32>().ok());
-    if major.is_some_and(|major| major < FIRST_PARSED_MAJOR) {
+    if major.is_some_and(|major| major < minimum_version.major) {
         return Ok(None);
     }
 
@@ -198,6 +201,9 @@ fn index_version(row: &str) -> Result<Option<RubyDownloadVersion>, IndexError> {
             row: RawRow(row.to_string()),
             source,
         })?;
+    if &MajorMinor::from(&version) < minimum_version {
+        return Ok(None);
+    }
     let expected = version.download_url();
     if url != expected.to_string() {
         return Err(IndexError::UrlMismatch {
@@ -215,7 +221,8 @@ mod tests {
     use std::assert_matches;
 
     fn versions(body: &str) -> (Vec<String>, Vec<IndexError>) {
-        let (versions, errors) = known_versions(&RawIndex(body.to_string()));
+        let minimum = MajorMinor { major: 2, minor: 0 };
+        let (versions, errors) = known_versions(&RawIndex(body.to_string()), &minimum);
         (versions.iter().map(ToString::to_string).collect(), errors)
     }
 
@@ -302,5 +309,20 @@ mod tests {
             assert!(versions.is_empty());
             assert_matches!(&errors[..], [IndexError::MissingHeader(_)], "{body:?}");
         }
+    }
+
+    #[test]
+    fn known_versions_skips_releases_below_minimum() {
+        let body = indoc::indoc! {"
+            name\turl\tsha1\tsha256\tsha512
+            ruby-3.1.4\thttps://cache.ruby-lang.org/pub/ruby/3.1/ruby-3.1.4.tar.xz\ta\tb\tc
+            ruby-3.2.0\thttps://cache.ruby-lang.org/pub/ruby/3.2/ruby-3.2.0.tar.gz\ta\tb\tc
+        "};
+
+        let minimum = MajorMinor { major: 3, minor: 2 };
+        let (versions, errors) = known_versions(&RawIndex(body.to_string()), &minimum);
+        let versions: Vec<String> = versions.iter().map(ToString::to_string).collect();
+        assert_eq!(versions, vec!["3.2.0"]);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }
