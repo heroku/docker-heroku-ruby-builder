@@ -39,11 +39,11 @@ struct Args {
     jruby_inventory: PathBuf,
 
     /// Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be synced.
-    #[arg(long = "min-ruby-version", default_value = shared::MIN_RUBY_VERSION)]
+    #[arg(long = "min-ruby-version", default_value_t = shared::MIN_RUBY_VERSION.clone())]
     min_ruby_version: RubyDownloadVersion,
 
     /// Minimum JRuby version to check (e.g. 9.4.7.0). All releases >= this version will be synced.
-    #[arg(long = "min-jruby-version", default_value = shared::MIN_JRUBY_VERSION)]
+    #[arg(long = "min-jruby-version", default_value_t = shared::MIN_JRUBY_VERSION.clone())]
     min_jruby_version: JRubyVersion,
 
     #[command(flatten)]

@@ -42,11 +42,11 @@ struct TableArgs {
     github: GitHubTokenArg,
 
     /// Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1`.
-    #[arg(long)]
+    #[arg(long, default_value_t = MajorMinor::from(&*shared::MIN_RUBY_VERSION))]
     minimum_ruby_major_minor: MajorMinor,
 
     /// Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`.
-    #[arg(long)]
+    #[arg(long, default_value_t = MajorMinor::from(&*shared::MIN_JRUBY_VERSION))]
     minimum_jruby_major_minor: MajorMinor,
 
     /// Path to the ruby inventory.
@@ -107,7 +107,7 @@ async fn generate(args: TableArgs) -> Result<Tables, BoxError> {
     Ok(Tables { ruby, jruby })
 }
 
-async fn print_tables(args: PrintArgs) -> Result<(), BoxError> {
+async fn print_call(args: PrintArgs) -> Result<(), BoxError> {
     print::h1("Heroku Ruby Support reference");
 
     let tables = generate(args.tables).await?;
@@ -129,7 +129,7 @@ async fn print_tables(args: PrintArgs) -> Result<(), BoxError> {
 async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Print(args) => print_tables(args).await,
+        Command::Print(args) => print_call(args).await,
     };
 
     if let Err(error) = result {
@@ -168,15 +168,15 @@ mod tests {
         insta::assert_snapshot!(shared::help(Cli::command(), &["print"]), @r"
         Print the generated table HTML
 
-        Usage: support_article print [OPTIONS] --gh-token <TOKEN> --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR> --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
+        Usage: support_article print [OPTIONS] --gh-token <TOKEN>
 
         Options:
               --gh-token <TOKEN>
                   GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
               --minimum-ruby-major-minor <MINIMUM_RUBY_MAJOR_MINOR>
-                  Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1`
+                  Oldest Ruby `MAJOR.MINOR` line to list, such as `3.1` [default: 3.2]
               --minimum-jruby-major-minor <MINIMUM_JRUBY_MAJOR_MINOR>
-                  Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4`
+                  Oldest JRuby `MAJOR.MINOR` line to list, such as `9.4` [default: 9.4]
               --ruby-inventory <RUBY_INVENTORY>
                   Path to the ruby inventory [default: ruby_inventory.toml]
               --jruby-inventory <JRUBY_INVENTORY>

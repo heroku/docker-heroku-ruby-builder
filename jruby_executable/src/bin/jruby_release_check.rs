@@ -26,7 +26,7 @@ struct Args {
     github: GitHubTokenArg,
 
     /// Minimum JRuby version to check (e.g. 9.4.7.0). All releases >= this version will be checked.
-    #[arg(long = "minimum-version", default_value = shared::MIN_JRUBY_VERSION)]
+    #[arg(long = "minimum-version", default_value_t = shared::MIN_JRUBY_VERSION.clone())]
     minimum_version: JRubyVersion,
 
     /// Path to write JSON output file containing versions that need builds
