@@ -64,6 +64,8 @@ impl GitHubToken {
 pub struct GitHubTokenArg {
     /// GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>`
     #[arg(
+        id = "gh_token",
+        value_name = "TOKEN",
         long = "gh-token",
         env = "GITHUB_TOKEN",
         hide_env_values = true,
