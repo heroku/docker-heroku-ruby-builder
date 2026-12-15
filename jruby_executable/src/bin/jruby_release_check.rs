@@ -10,6 +10,7 @@ use fs_err as fs;
 use jruby_executable::github_releases::{self, RELEASES_URL};
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
+use shared::build_backoff::{self, BUILD_JRUBY_RUNS_URL};
 use shared::github::{GitHubToken, GitHubTokenArg};
 use shared::jruby_version::JRubyKeys;
 use shared::s3::s3_head_urls;
@@ -154,10 +155,32 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
         print::sub_bullet(format!("Missing {url}"));
     }
 
-    let versions_to_build = missing
+    let mut versions_to_build = missing
         .into_iter()
         .filter_map(|url| url_to_version.get(&url).cloned())
         .collect::<BTreeSet<_>>();
+
+    if !versions_to_build.is_empty() {
+        print::bullet("Checking recent builds for failures");
+        match build_backoff::fetch_runs(&BUILD_JRUBY_RUNS_URL, gh_token).await {
+            Ok(runs) => {
+                let (ready, delayed) = build_backoff::partition(
+                    versions_to_build,
+                    build_title,
+                    &runs,
+                    chrono::Utc::now(),
+                );
+                for (version, delay) in &delayed {
+                    print::sub_bullet(format!("{version}: {delay}"));
+                }
+                versions_to_build = ready.into_iter().collect();
+            }
+            Err(e) => {
+                print::warning(format!("Cannot delay recently failed builds: {e}"));
+                errors.push(e.into());
+            }
+        }
+    }
 
     fs::write(
         &args.output,
@@ -166,7 +189,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     .map_err(|e| vec![e.into()])?;
 
     if versions_to_build.is_empty() && errors.is_empty() {
-        print::bullet("All checked versions are present on S3");
+        print::bullet("No versions to build found");
     } else {
         print::h2("Versions needing builds");
         for version in &versions_to_build {
@@ -179,6 +202,11 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     } else {
         Err(errors)
     }
+}
+
+/// The `run-name` of `build_jruby.yml`, without a dry run.
+fn build_title(version: &JRubyVersion) -> String {
+    format!("Build and upload JRuby {version}")
 }
 
 #[tokio::main]
@@ -214,6 +242,21 @@ mod tests {
         let filtered = retain_releases_gte(&releases, &min);
         let names: Vec<String> = filtered.iter().map(|v| v.to_string()).collect();
         assert_eq!(names, vec!["10.1.0.0", "9.4.15.0", "9.4.7.0"]);
+    }
+
+    #[test]
+    fn build_title_matches_workflow_run_name() {
+        let workflow = include_str!("../../../.github/workflows/build_jruby.yml");
+        let run_name = workflow
+            .lines()
+            .find_map(|line| line.strip_prefix("run-name: \""))
+            .unwrap();
+        let (prefix, _) = run_name.split_once("${{ inputs.jruby_version }}").unwrap();
+
+        assert_eq!(
+            build_title(&JRubyVersion::parse("9.4.7.0").unwrap()),
+            format!("{prefix}9.4.7.0")
+        );
     }
 
     #[test]
