@@ -55,7 +55,7 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
     let minimum_major_minor = MajorMinor::from(&args.minimum_version);
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     print::h2(format!("Fetching releases from {}", *INDEX_URL));
-    let releases = match fetch_index().await {
+    let releases = match fetch_index(None).await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
