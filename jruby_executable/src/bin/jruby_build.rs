@@ -3,7 +3,6 @@ use clap::Parser;
 use fs_err::{self as fs, PathExt};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
-use shared::JRubyVersion;
 use shared::github::GitHubTokenArg;
 use shared::inventory::checksum_from_path;
 use shared::jruby_version::JRubyKeys;
@@ -12,6 +11,7 @@ use shared::{
     BaseImage, BuildStatus, TarDownloadPath, download_tar, tar_dir_to_file, untar_to_dir,
     write_job_metadata,
 };
+use shared::{JRubyVersion, parse_url};
 use std::convert::From;
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
             if let Some(url) = download {
                 print::sub_bullet(format!("Download existing archive {url}"));
-                download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
+                download_tar(&url, &TarDownloadPath(tar.clone())).await?;
             }
             missing
         }
@@ -162,9 +162,9 @@ async fn download_and_package_jruby(
             download_path.as_ref().display()
         ));
     } else {
-        let url = format!(
-            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/{version}/jruby-dist-{version}-bin.tar.gz"
-        );
+        let url = parse_url(& format!(
+            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/{version}/jruby-dist-{version}-bin.tar.gz" )
+        ).expect("format string is valid URL");
         print::bullet("Download JRuby");
         print::sub_bullet(format!("To {}", download_path.as_ref().to_string_lossy()));
         print::sub_bullet(format!("From {}", style::url(&url)));
