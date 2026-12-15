@@ -197,12 +197,13 @@ impl Display for RawRow {
     }
 }
 
-/// Fetches the body of [`INDEX_URL`].
+/// Fetches the body of [`INDEX_URL`], or of the index at `host`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::FailedRequest`] when the request still fails after retries.
-pub async fn fetch_index() -> Result<RawIndex, Error> {
+pub async fn fetch_index(host: Option<&Url>) -> Result<RawIndex, Error> {
+    let url = host.unwrap_or(&INDEX_URL);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("heroku-ruby-builder")
@@ -211,7 +212,7 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 
     with_retries(|| async {
         client
-            .get(INDEX_URL.clone())
+            .get(url.clone())
             .send()
             .await?
             .error_for_status()?

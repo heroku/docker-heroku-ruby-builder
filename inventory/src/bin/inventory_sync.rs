@@ -155,7 +155,7 @@ async fn ruby_call(
 
     let minimum_major_minor = MajorMinor::from(min_ruby);
     print::bullet(format!("Fetching releases from {}", *INDEX_URL));
-    let releases = match fetch_index().await {
+    let releases = match fetch_index(None).await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
