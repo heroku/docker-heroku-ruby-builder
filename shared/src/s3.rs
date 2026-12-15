@@ -12,8 +12,8 @@ pub static S3_BASE: LazyLock<Url> = LazyLock::new(|| {
 });
 
 /// The S3 URL of the object at `path`, relative to the bucket root.
-pub fn s3_url(path: &Path) -> Url {
-    let mut url = S3_BASE.clone();
+pub fn s3_url(path: &Path, host: Option<&Url>) -> Url {
+    let mut url = host.unwrap_or(&S3_BASE).clone();
     url.path_segments_mut()
         .expect("valid base URL")
         .extend(path.iter().map(|segment| segment.to_string_lossy()));
@@ -151,7 +151,7 @@ mod test {
     #[test]
     fn s3_url_joins_path_segments() {
         assert_eq!(
-            s3_url(Path::new("heroku-24/amd64/ruby-3.4.1.tgz")),
+            s3_url(Path::new("heroku-24/amd64/ruby-3.4.1.tgz"), None),
             S3_BASE.join("heroku-24/amd64/ruby-3.4.1.tgz").unwrap()
         );
     }
