@@ -7,6 +7,7 @@ use crate::inventory::sha_seven;
 use crate::s3::S3_BASE;
 use crate::{
     ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, WinnowParseError,
+    parse_url,
 };
 use gem_version::GemVersion;
 use sha2::Sha256;
@@ -19,6 +20,10 @@ use winnow::ascii::dec_uint;
 use winnow::combinator::{eof, seq};
 use winnow::error::{StrContext, StrContextValue};
 use winnow::token::literal;
+
+pub static MAVEN_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+    parse_url("https://repo1.maven.org").expect("internal literal should be a valid URL")
+});
 
 /// Desired set of S3 keys to a JRuby binary
 #[derive(Debug, Clone, Eq, PartialEq, PartialOrd, Ord, Hash)]
@@ -103,6 +108,14 @@ impl JRubyVersion {
     /// `FromStr`; delegates to it, so there is a single parsing implementation.
     pub fn parse(s: &str) -> Result<Self, WinnowParseError> {
         s.parse()
+    }
+
+    pub fn download_url(&self) -> Url {
+        let mut url = MAVEN_URL.clone();
+        url.set_path(&format!(
+            "maven2/org/jruby/jruby-dist/{self}/jruby-dist-{self}-bin.tar.gz"
+        ));
+        url
     }
 }
 
@@ -198,6 +211,17 @@ fn parse_version(input: &mut &str) -> winnow::Result<JRubyVersion> {
 mod tests {
     use super::*;
     use indoc::indoc;
+
+    #[test]
+    fn test_download_url() {
+        assert_eq!(
+            JRubyVersion::parse("9.4.7.0")
+                .unwrap()
+                .download_url()
+                .as_str(),
+            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/9.4.7.0/jruby-dist-9.4.7.0-bin.tar.gz"
+        );
+    }
 
     #[test]
     fn test_jruby_keys() {

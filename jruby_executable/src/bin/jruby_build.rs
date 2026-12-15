@@ -103,7 +103,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
 
             if let Some(url) = download {
                 print::sub_bullet(format!("Download existing archive {url}"));
-                download_tar(url.as_str(), &TarDownloadPath(tar.clone())).await?;
+                download_tar(&url, &TarDownloadPath(tar.clone())).await?;
             }
             missing
         }
@@ -162,15 +162,12 @@ async fn download_and_package_jruby(
             download_path.as_ref().display()
         ));
     } else {
-        let url = format!(
-            "https://repo1.maven.org/maven2/org/jruby/jruby-dist/{version}/jruby-dist-{version}-bin.tar.gz"
-        );
         print::bullet("Download JRuby");
         print::sub_bullet(format!("To {}", download_path.as_ref().to_string_lossy()));
-        print::sub_bullet(format!("From {}", style::url(&url)));
+        print::sub_bullet(format!("From {}", style::url(version.download_url())));
 
         let timer = print::sub_start_timer("Downloading");
-        download_tar(&url, &download_path).await?;
+        download_tar(&version.download_url(), &download_path).await?;
         timer.done();
     }
     untar_to_dir(&download_path, &extracted_path)?;

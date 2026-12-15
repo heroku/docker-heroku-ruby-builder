@@ -5,6 +5,10 @@ use crate::{MajorMinor, RubyDownloadVersion, parse_url};
 use reqwest::Url;
 use yaml_rust2::{ScanError, Yaml, YamlLoader};
 
+pub static CACHE_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+    parse_url("https://cache.ruby-lang.org").expect("internal literal should be a valid URL")
+});
+
 pub static RELEASES_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://api.github.com/repos/ruby/www.ruby-lang.org/contents/_data/releases.yml")
         .expect("internal literal should be a valid URL")
