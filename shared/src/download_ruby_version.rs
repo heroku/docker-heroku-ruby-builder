@@ -217,10 +217,10 @@ impl RubyDownloadVersion {
         url
     }
 
-    pub fn tar_url(&self, target: &BuildTarget) -> Url {
+    pub fn tar_url(&self, target: &BuildTarget, host: Option<&Url>) -> Url {
         s3_url(
             &output_ruby_tar_path(Path::new(""), self, &target.base_image, Some(&target.arch)),
-            None,
+            host,
         )
     }
 }

@@ -122,7 +122,7 @@ async fn ruby_last_modified(
     let mut set = JoinSet::new();
     for (version, target) in builds.iter().cloned() {
         set.spawn(async move {
-            let url = version.tar_url(&target);
+            let url = version.tar_url(&target, None);
             let Some(headers) = s3_url_exists(url.clone()).await? else {
                 return Ok(None);
             };
@@ -183,7 +183,7 @@ async fn ruby_call(
         .collect();
 
     for (version, target) in &stale {
-        print::sub_bullet(format!("Stale `{}`", version.tar_url(target)));
+        print::sub_bullet(format!("Stale `{}`", version.tar_url(target, None)));
     }
 
     let mut builds_to_sync = ruby_builds_to_sync(
@@ -206,7 +206,7 @@ async fn ruby_call(
             let permits = Arc::clone(&permits);
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
-                let url = version.tar_url(&target);
+                let url = version.tar_url(&target, None);
                 let download = if s3_url_exists(url.clone()).await?.is_some() {
                     Download::Added(download_sha7_artifact(&url, &(&version).into(), target).await?)
                 } else {

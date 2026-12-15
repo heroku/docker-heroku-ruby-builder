@@ -40,7 +40,7 @@ fn retain_releases_gte<'a>(
 async fn check_version_on_s3(
     version: RubyDownloadVersion,
 ) -> Result<(RubyDownloadVersion, Vec<String>), shared::Error> {
-    let missing = s3_presence(|target| version.tar_url(target))
+    let missing = s3_presence(|target| version.tar_url(target, None))
         .await?
         .missing()
         .map(|target| format!("{}/{}", target.base_image, target.arch))
