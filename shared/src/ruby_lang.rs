@@ -170,7 +170,7 @@ pub enum IndexError {
 pub struct RawIndex(String);
 
 impl Debug for RawIndex {
-    // Show first and last 10 lines
+    // File is large, only show N first and last lines when debug printing
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let lines: Vec<&str> = self.0.lines().collect();
         if lines.len() <= 10 {
