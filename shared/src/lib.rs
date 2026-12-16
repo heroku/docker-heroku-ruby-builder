@@ -54,6 +54,16 @@ where
     }
 }
 
+pub fn silence_print<T>(future: impl Future<Output = T>) -> T {
+    let mut result = None;
+    tokio::task::block_in_place(|| {
+        bullet_stream::global::with_locked_writer(std::io::sink(), || {
+            result = Some(tokio::runtime::Handle::current().block_on(future));
+        })
+    });
+    result.expect("with_locked_writer runs the closure")
+}
+
 mod base_image;
 pub mod devcenter;
 mod download_ruby_version;

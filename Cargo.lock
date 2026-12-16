@@ -1831,6 +1831,7 @@ dependencies = [
 name = "shared"
 version = "0.0.0"
 dependencies = [
+ "bullet_stream",
  "chrono",
  "clap",
  "flate2",
