@@ -3,8 +3,8 @@ use clap::Parser;
 use fs_err as fs;
 use reqwest::Url;
 use shared::maybe_err::ResultVec;
-use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
-use shared::s3::s3_presence;
+use shared::ruby_lang::{RubyLangHost, known_versions};
+use shared::s3::{S3Host, s3_presence};
 use shared::{MajorMinor, RubyDownloadVersion};
 use std::collections::BTreeSet;
 use std::{error::Error, path::PathBuf};
@@ -25,8 +25,8 @@ struct Args {
 /// Where [`call`] sends its HTTP requests. `None` uses the production host.
 #[derive(Debug, Clone, Default)]
 struct Hosts {
-    ruby_index: Option<Url>,
-    s3: Option<Url>,
+    ruby_index: RubyLangHost,
+    s3: S3Host,
 }
 
 fn version_gte(version: &RubyDownloadVersion, minimum: &RubyDownloadVersion) -> bool {
@@ -66,9 +66,10 @@ async fn call(args: Args, hosts: &Hosts) -> ResultVec<(), Box<dyn Error>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     print::h2(format!(
         "Fetching releases from {}",
-        hosts.ruby_index.as_ref().unwrap_or(&INDEX_URL)
+        hosts.ruby_index.index_url()
     ));
-    let releases = match fetch_index(hosts.ruby_index.as_ref()).await {
+
+    let releases = match hosts.ruby_index.fetch_index().await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
@@ -94,7 +95,10 @@ async fn call(args: Args, hosts: &Hosts) -> ResultVec<(), Box<dyn Error>> {
 
     let mut set = JoinSet::new();
     for version in versions_to_check {
-        set.spawn(check_version_on_s3(version, hosts.s3.clone()));
+        set.spawn(check_version_on_s3(
+            version,
+            Some(hosts.s3.host_url().to_owned()),
+        ));
     }
 
     let mut versions_to_build = Vec::new();
@@ -161,7 +165,7 @@ mod tests {
     use clap::CommandFactory;
     use httpmock::Method::HEAD;
     use httpmock::prelude::*;
-    use shared::{build_matrix, parse_url};
+    use shared::build_matrix;
 
     #[test]
     fn test_version_gte() {
@@ -237,16 +241,16 @@ mod tests {
     async fn lists_versions_missing_from_s3() {
         let server = MockServer::start_async().await;
         let index = server
-            .mock_async(|when, then| {
-                when.method(GET).path("/pub/ruby/index.txt");
-                then.status(200).body(indoc::indoc! {"
-                    name\turl\tsha1\tsha256\tsha512
-                    ruby-3.3.9\thttps://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.9.tar.gz\t-\t-\t-
-                    ruby-3.4.1\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz\t-\t-\t-
-                    ruby-3.4.2\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.2.tar.gz\t-\t-\t-
-                "});
-            })
-            .await;
+                    .mock_async(|when, then| {
+                        when.method(GET).path("/pub/ruby/index.txt");
+                        then.status(200).body(indoc::indoc! {"
+                            name\turl\tsha1\tsha256\tsha512
+                            ruby-3.3.9\thttps://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.9.tar.gz\t-\t-\t-
+                            ruby-3.4.1\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz\t-\t-\t-
+                            ruby-3.4.2\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.2.tar.gz\t-\t-\t-
+                        "});
+                    })
+                    .await;
 
         let present = server
             .mock_async(|when, then| {
@@ -271,8 +275,9 @@ mod tests {
                 &output.display().to_string(),
             ]),
             &Hosts {
-                ruby_index: Some(parse_url(&server.url("/pub/ruby/index.txt")).unwrap()),
-                s3: Some(parse_url(&server.base_url()).unwrap()),
+                // Some(parse_url(&server.url("/pub/ruby/index.txt")).unwrap())
+                ruby_index: RubyLangHost::try_from(server.url("").as_str()).unwrap(),
+                s3: S3Host::try_from(server.base_url().as_ref()).unwrap(),
             },
         )
         .await
@@ -286,9 +291,9 @@ mod tests {
         present.assert_calls_async(build_matrix().len()).await;
         missing.assert_calls_async(build_matrix().len()).await;
         insta::assert_snapshot!(fs_err::read_to_string(&output).unwrap(), @r#"
-        [
-          "3.4.2"
-        ]
-        "#);
+                [
+                  "3.4.2"
+                ]
+                "#);
     }
 }

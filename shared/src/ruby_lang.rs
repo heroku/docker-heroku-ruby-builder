@@ -1,5 +1,6 @@
 //! Release data published by ruby-lang.org.
 
+use crate::url_type::{HttpHost, HttpHostError, UrlPath};
 use crate::{Error, MajorMinor, RubyDownloadVersion, UrlParseError, parse_url, with_retries};
 use reqwest::Url;
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,10 +131,48 @@ fn major_minor(name: &Yaml) -> Option<MajorMinor> {
 /// ruby-4.0.4	https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.zip	5edc7ce0adc2851a355673a5bb42b75efd4cf2b2	508bc83baed022c20671d69dd264e6783d61b89767b5d387c0f8efea00b62219	b5db7ba616c56bdac9a61362d88d6350c8a8b59b5d812c1395476db73cb60fb403994e0bc3285aa2f57acbef3e30bcfce4bee4c5c8433b39d8f0a7c6dbb9bd29
 /// ```
 #[expect(clippy::tabs_in_doc_comments)]
-pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
-    parse_url("https://cache.ruby-lang.org/pub/ruby/index.txt")
-        .expect("internal literal should be a valid URL")
+pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| HOST.at_path(&INDEX_PATH));
+
+pub static INDEX_PATH: LazyLock<UrlPath> = LazyLock::new(|| {
+    UrlPath::try_from("/pub/ruby/index.txt").expect("internal literal should be valid path")
 });
+
+pub static HOST: LazyLock<HttpHost> = LazyLock::new(|| {
+    HttpHost::try_from("https://cache.ruby-lang.org")
+        .expect("internal literal should be valid base url")
+});
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct RubyLangHost(HttpHost);
+
+impl TryFrom<&str> for RubyLangHost {
+    type Error = HttpHostError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        let host = HttpHost::try_from(value)?;
+        Ok(RubyLangHost(host))
+    }
+}
+
+impl RubyLangHost {
+    pub fn new(host: HttpHost) -> Self {
+        Self(host)
+    }
+
+    pub fn index_url(&self) -> Url {
+        self.0.at_path(&INDEX_PATH)
+    }
+
+    pub async fn fetch_index(&self) -> Result<RawIndex, Error> {
+        fetch_index(Some(&self.index_url())).await
+    }
+}
+
+impl Default for RubyLangHost {
+    fn default() -> Self {
+        Self(HOST.clone())
+    }
+}
 
 const HEADER: [&str; 2] = ["name", "url"];
 

@@ -65,6 +65,7 @@ pub mod maybe_err;
 pub mod non_empty;
 pub mod ruby_lang;
 pub mod s3;
+pub mod url_type;
 
 pub use base_image::{
     ALL_ARCHITECTURES, BaseImage, BuildTarget, UnknownDistroVersion, build_matrix,
