@@ -137,6 +137,41 @@ pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
 
 const HEADER: [&str; 2] = ["name", "url"];
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct RubyLangHost(Url);
+
+impl TryFrom<&str> for RubyLangHost {
+    type Error = UrlParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(Self(parse_url(value)?))
+    }
+}
+
+impl RubyLangHost {
+    pub fn new(host: Url) -> Self {
+        Self(host)
+    }
+
+    pub fn index_url(&self) -> Url {
+        let mut url = self.0.clone();
+        url.set_path(INDEX_URL.path());
+        url
+    }
+
+    pub async fn fetch_index(&self) -> Result<RawIndex, Error> {
+        fetch_index(Some(&self.index_url())).await
+    }
+}
+
+impl Default for RubyLangHost {
+    fn default() -> Self {
+        let url = parse_url("https://cache.ruby-lang.org")
+            .expect("internal literal should be a valid URL");
+        Self(url)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
     #[error("expected index header to start with `name` and `url` columns but it was `{0}`")]
