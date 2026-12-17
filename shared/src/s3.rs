@@ -1,4 +1,4 @@
-use crate::{BaseImage, BuildTarget, Error, build_matrix, parse_url, with_retries};
+use crate::{BaseImage, BuildTarget, Error, UrlParseError, build_matrix, parse_url, with_retries};
 use reqwest::header::HeaderMap;
 use reqwest::{StatusCode, Url};
 use std::collections::BTreeMap;
@@ -10,6 +10,34 @@ pub static S3_BASE: LazyLock<Url> = LazyLock::new(|| {
     parse_url("https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com")
         .expect("static variable is valid url")
 });
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct S3Host(Url);
+
+impl TryFrom<&str> for S3Host {
+    type Error = UrlParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        let host = parse_url(value)?;
+        Ok(Self(host))
+    }
+}
+
+impl S3Host {
+    pub fn new(host: Url) -> Self {
+        Self(host)
+    }
+
+    pub fn host_url(&self) -> &Url {
+        &self.0
+    }
+}
+
+impl Default for S3Host {
+    fn default() -> Self {
+        Self(S3_BASE.clone())
+    }
+}
 
 /// The S3 URL of the object at `path`, relative to the bucket root.
 pub fn s3_url(path: &Path, host: Option<&Url>) -> Url {
