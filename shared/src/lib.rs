@@ -65,6 +65,7 @@ pub mod maybe_err;
 pub mod non_empty;
 pub mod ruby_lang;
 pub mod s3;
+pub mod url_type;
 
 pub use base_image::{
     ALL_ARCHITECTURES, BaseImage, BuildTarget, UnknownDistroVersion, build_matrix,
@@ -208,7 +209,7 @@ pub fn validate_version_for_stack(
 }
 
 /// A string that failed to parse as a [`Url`].
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("cannot parse `{input}` as a URL: {source}")]
 pub struct UrlParseError {
     pub input: String,
