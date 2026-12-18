@@ -7,7 +7,7 @@ use shared::JRubyVersion;
 use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::inventory::checksum_from_path;
 use shared::jruby_version::JRubyKeys;
-use shared::s3::s3_url_exists;
+use shared::s3::{S3Host, s3_url_exists};
 use shared::{
     BaseImage, BuildStatus, TarDownloadPath, download_tar, tar_dir_to_file, untar_to_dir,
     write_job_metadata,
@@ -89,7 +89,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                 .relative_paths()
                 .iter()
                 .map(|relative| volume_output_dir.join(relative))
-                .zip(keys.urls())
+                .zip(keys.urls(&S3Host::default()))
             {
                 if path.fs_err_try_exists()? {
                     print::sub_bullet(format!("Output already exists locally: {}", path.display()));
