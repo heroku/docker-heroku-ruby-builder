@@ -158,6 +158,7 @@ async fn main() {
 mod test {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
 
     fn parts(version: &str) -> ChangelogParts {
@@ -344,6 +345,66 @@ mod test {
               --summary-file <SUMMARY_FILE>  Optional file to append a Markdown summary (with the entry's URL) to, e.g. `$GITHUB_STEP_SUMMARY`
               --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
+        ");
+    }
+
+    #[tokio::test]
+    async fn drafts_a_changelog_entry_with_the_stdlib_version_from_github() {
+        let github = MockServer::start_async().await;
+        let devcenter = MockServer::start_async().await;
+        let properties = github
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let post = devcenter
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .body_includes(r#"ruby \"3.1.4\", engine: \"jruby\", engine_version: \"9.4.8.0\""#);
+                then.status(201).body(
+                    r#"{"id":42,"title":"JRuby version 9.4.8.0 is now available","published_at":null}"#,
+                );
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let summary = dir.path().join("summary.md");
+        let cli = Cli::try_parse_from([
+            "jruby_changelog",
+            "devcenter",
+            "--version",
+            "9.4.8.0",
+            "--gh-token=test-token",
+            "--devcenter-token=test-token",
+            "--status",
+            "draft",
+            "--summary-file",
+            summary.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Command::Devcenter(args) = cli.command else {
+            panic!("expected the devcenter subcommand");
+        };
+        let hosts = Hosts {
+            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
+            devcenter: DevCenterHost::try_from(devcenter.base_url().as_str()).unwrap(),
+        };
+
+        create(&args, &hosts).await.unwrap();
+
+        properties.assert_calls_async(1).await;
+        post.assert_calls_async(1).await;
+        let summary = fs_err::read_to_string(&summary)
+            .unwrap()
+            .replace(&devcenter.base_url(), "[DEVCENTER_HOST]");
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📝 Drafted (visible to Dev Center admins): JRuby version 9.4.8.0 is now available [DEVCENTER_HOST]/changelog-items/42
         ");
     }
 }
