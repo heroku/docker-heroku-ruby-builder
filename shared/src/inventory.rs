@@ -246,19 +246,32 @@ impl RubyInventory {
     pub fn insert(&mut self, artifact: RubyArtifact) {
         self.0.insert(artifact.key(), artifact);
     }
+
+    pub fn parse(contents: &str, s3_host: &S3Host) -> Result<Self, InventoryError> {
+        Self::from_raw(
+            contents
+                .parse::<RawInventory>()
+                .map_err(InventoryError::Parse)?,
+            s3_host,
+        )
+    }
+
+    fn from_raw(inventory: RawInventory, s3_host: &S3Host) -> Result<Self, InventoryError> {
+        Self::new(
+            inventory
+                .artifacts
+                .into_iter()
+                .map(|artifact| RubyArtifact::new(artifact, s3_host))
+                .collect::<Result<_, _>>()?,
+        )
+    }
 }
 
 impl TryFrom<RawInventory> for RubyInventory {
     type Error = InventoryError;
 
     fn try_from(inventory: RawInventory) -> Result<Self, Self::Error> {
-        Self::new(
-            inventory
-                .artifacts
-                .into_iter()
-                .map(RubyArtifact::try_from)
-                .collect::<Result<_, _>>()?,
-        )
+        Self::from_raw(inventory, &S3Host::default())
     }
 }
 
@@ -266,11 +279,7 @@ impl FromStr for RubyInventory {
     type Err = InventoryError;
 
     fn from_str(contents: &str) -> Result<Self, Self::Err> {
-        Self::try_from(
-            contents
-                .parse::<RawInventory>()
-                .map_err(InventoryError::Parse)?,
-        )
+        Self::parse(contents, &S3Host::default())
     }
 }
 
