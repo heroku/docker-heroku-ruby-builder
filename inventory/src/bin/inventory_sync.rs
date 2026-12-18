@@ -497,6 +497,8 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::Method::HEAD;
+    use httpmock::prelude::*;
 
     fn ruby(s: &str) -> RubyDownloadVersion {
         RubyDownloadVersion::new(s).unwrap()
@@ -569,6 +571,137 @@ mod tests {
         assert_eq!(
             builds_to_sync,
             jruby_builds(&["9.4.6.0", "9.4.8.0", "10.0.0.0"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adds_ruby_builds_found_on_s3() {
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/ruby/index.txt");
+                then.status(200).body(indoc::indoc! {"
+                    name\turl\tsha1\tsha256\tsha512
+                    ruby-3.3.9\thttps://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.9.tar.gz\t-\t-\t-
+                    ruby-3.4.1\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz\t-\t-\t-
+                    ruby-3.4.2\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.2.tar.gz\t-\t-\t-
+                "});
+            })
+            .await;
+
+        let present = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.1.tgz");
+                then.status(200);
+            })
+            .await;
+        let download = server
+            .mock_async(|when, then| {
+                when.method(GET).path_suffix("/ruby-3.4.1.tgz");
+                then.status(200)
+                    .header("Last-Modified", "Wed, 16 Dec 2026 12:00:00 GMT")
+                    .body("ruby-3.4.1");
+            })
+            .await;
+        let sha7 = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.1-dcb330b.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.2.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inventory = dir.path().join("ruby_inventory.toml");
+        fs::write(&inventory, "artifacts = []").unwrap();
+
+        let result = shared::silence_print(ruby_call(
+            &inventory,
+            &ruby("3.4.0"),
+            RebuildChecksums(false),
+            &Hosts {
+                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<String> = result
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect();
+
+        assert_eq!(Vec::<String>::new(), errors);
+        index.assert_calls_async(1).await;
+        present.assert_calls_async(build_matrix().len()).await;
+        download.assert_calls_async(build_matrix().len()).await;
+        sha7.assert_calls_async(build_matrix().len()).await;
+        missing.assert_calls_async(build_matrix().len()).await;
+        insta::assert_snapshot!(
+            fs::read_to_string(&inventory)
+                .unwrap()
+                .replace(server.base_url().as_str(), "[S3_HOST]"),
+            @r#"
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-22/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "22.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-24/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/heroku-24/arm64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-26/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/heroku-26/arm64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+        "#
         );
     }
 

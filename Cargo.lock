@@ -1070,9 +1070,12 @@ dependencies = [
  "chrono",
  "clap",
  "fs-err",
+ "httpmock",
+ "indoc",
  "insta",
  "jruby_executable",
  "shared",
+ "tempfile",
  "tokio",
  "url",
 ]
