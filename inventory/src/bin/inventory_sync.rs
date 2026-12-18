@@ -131,7 +131,7 @@ async fn ruby_last_modified(
 ) {
     let mut set = JoinSet::new();
     for (version, target) in builds.iter().cloned() {
-        let url = version.tar_url(&target, Some(s3_host.host_url()));
+        let url = version.tar_url(&target, s3_host);
         set.spawn(async move {
             let Some(headers) = s3_url_exists(url.clone()).await? else {
                 return Ok(None);
@@ -200,7 +200,7 @@ async fn ruby_call(
     for (version, target) in &stale {
         print::sub_bullet(format!(
             "Stale `{}`",
-            version.tar_url(target, Some(hosts.s3_host.host_url()))
+            version.tar_url(target, &hosts.s3_host)
         ));
     }
 
@@ -222,7 +222,7 @@ async fn ruby_call(
         let mut set = JoinSet::new();
         for (version, target) in builds_to_sync {
             let permits = Arc::clone(&permits);
-            let url = version.tar_url(&target, Some(hosts.s3_host.host_url()));
+            let url = version.tar_url(&target, &hosts.s3_host);
             let s3_host = hosts.s3_host.clone();
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
