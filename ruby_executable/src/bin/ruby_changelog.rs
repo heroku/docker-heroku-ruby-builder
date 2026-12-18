@@ -1,7 +1,7 @@
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
-use shared::devcenter::{NewChangelogItem, Status};
+use shared::devcenter::{DevCenterHost, NewChangelogItem, Status};
 use shared::{RubyDownloadVersion, devcenter};
 use std::{error::Error, io::Write, path::PathBuf};
 
@@ -39,6 +39,11 @@ struct DevcenterArgs {
 
     #[command(flatten)]
     heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    devcenter: DevCenterHost,
 }
 
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
@@ -84,7 +89,7 @@ where
     Ok(io)
 }
 
-async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
+async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
     let ChangelogParts { title, content } = ruby_changelog_parts(&args.version);
     let outcome = devcenter::changelog_item_create(
         &args.heroku_devcenter.token,
@@ -93,7 +98,7 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             content,
             status: args.status.clone(),
         },
-        None,
+        Some(hosts.devcenter.host_url()),
     )
     .await?;
 
@@ -106,7 +111,10 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             .create(true)
             .open(path)
             .and_then(|mut file| {
-                file.write_all(devcenter::changelog_summary(&outcome, None).as_bytes())
+                file.write_all(
+                    devcenter::changelog_summary(&outcome, Some(hosts.devcenter.host_url()))
+                        .as_bytes(),
+                )
             })?;
     }
     Ok(())
@@ -117,7 +125,7 @@ async fn main() {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Print(args) => render_changelog(&args.version, std::io::stdout()).map(|_| ()),
-        Command::Devcenter(args) => create(args).await,
+        Command::Devcenter(args) => create(args, &Hosts::default()).await,
     };
 
     if let Err(error) = result {
