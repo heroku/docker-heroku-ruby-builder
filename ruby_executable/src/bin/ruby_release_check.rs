@@ -1,7 +1,6 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
-use reqwest::Url;
 use shared::maybe_err::ResultVec;
 use shared::ruby_lang::{RubyLangHost, known_versions};
 use shared::s3::{S3Host, s3_presence};
@@ -48,9 +47,9 @@ fn retain_releases_gte<'a>(
 
 async fn check_version_on_s3(
     version: RubyDownloadVersion,
-    host: Option<Url>,
+    host: S3Host,
 ) -> Result<(RubyDownloadVersion, Vec<String>), shared::Error> {
-    let missing = s3_presence(|target| version.tar_url(target, host.as_ref()))
+    let missing = s3_presence(|target| version.tar_url(target, &host))
         .await?
         .missing()
         .map(|target| format!("{}/{}", target.base_image, target.arch))
@@ -94,10 +93,7 @@ async fn call(args: Args, hosts: &Hosts) -> ResultVec<(), Box<dyn Error>> {
 
     let mut set = JoinSet::new();
     for version in versions_to_check {
-        set.spawn(check_version_on_s3(
-            version,
-            Some(hosts.s3_host.host_url().to_owned()),
-        ));
+        set.spawn(check_version_on_s3(version, hosts.s3_host.clone()));
     }
 
     let mut versions_to_build = Vec::new();
