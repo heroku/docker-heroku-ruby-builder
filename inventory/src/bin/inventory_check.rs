@@ -23,7 +23,12 @@ struct Args {
     allow_inventory_change: bool,
 }
 
-async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    s3_host: S3Host,
+}
+
+async fn call(args: &Args, hosts: &Hosts) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let allowed = if args.allow_inventory_change {
         AllowedChanges::Any
     } else {
@@ -31,7 +36,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
     };
     let old = fs::read_to_string(&args.old).map_err(|error| NonEmpty::new(error.into()))?;
     let new = fs::read_to_string(&args.new).map_err(|error| NonEmpty::new(error.into()))?;
-    match inventory_check(&old, &new, allowed, &S3Host::default())
+    match inventory_check(&old, &new, allowed, &hosts.s3_host)
         .await
         .map_err(|errors| errors.map(|error| Box::new(error) as Box<dyn Error>))?
     {
@@ -49,7 +54,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    if let Err(errors) = call(&args).await {
+    if let Err(errors) = call(&args, &Hosts::default()).await {
         print::error("❌ Command failed ❌");
         for error in &errors {
             print::bullet(error.to_string());
