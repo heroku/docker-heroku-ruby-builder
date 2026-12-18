@@ -261,16 +261,16 @@ mod tests {
     }
 
     #[test]
-    fn join_path_syntax_violations_accepts_a_plain_path() {
+    fn url_path_accepts_a_plain_path() {
         assert_eq!(
-            Ok(parse_url("http://example.com/pub/ruby/index.txt").unwrap()),
-            join_path_syntax_violations(&EXAMPLE_DOTCOM, "/pub/ruby/index.txt")
+            Ok(UrlPath("/pub/ruby/index.txt".to_string())),
+            UrlPath::try_from("/pub/ruby/index.txt")
         );
     }
 
     #[test]
-    fn join_path_syntax_violations_reports_violations() {
-        let violations = |path| match join_path_syntax_violations(&EXAMPLE_DOTCOM, path) {
+    fn url_path_rejects_syntax_violations() {
+        let violations = |path| match UrlPath::try_from(path) {
             Err(UrlPathError::SyntaxViolation { violations, .. }) => {
                 violations.into_iter().collect::<Vec<_>>()
             }
@@ -298,8 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn join_path_syntax_violations_rejects_paths_join_changes() {
-        let parse = |path| join_path_syntax_violations(&EXAMPLE_DOTCOM, path);
+    fn url_path_rejects_paths_join_changes() {
+        let parse = |path| UrlPath::try_from(path);
 
         // `?` starts a query
         assert_eq!(
@@ -347,10 +347,10 @@ mod tests {
     }
 
     #[test]
-    fn join_path_syntax_violations_rejects_invalid_relative() {
+    fn url_path_rejects_invalid_relative() {
         // Parse fails, but with no violation
         assert!(matches!(
-            join_path_syntax_violations(&EXAMPLE_DOTCOM, "//[bad/x"),
+            UrlPath::try_from("//[bad/x"),
             Err(UrlPathError::InvalidRelative { .. })
         ));
     }
