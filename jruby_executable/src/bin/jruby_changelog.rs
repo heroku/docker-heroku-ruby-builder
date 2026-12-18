@@ -4,7 +4,7 @@ use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
 use shared::devcenter::{NewChangelogItem, Status};
-use shared::github::GitHubTokenArg;
+use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::{JRubyVersion, devcenter};
 use std::{error::Error, io::Write, path::PathBuf};
 
@@ -88,17 +88,19 @@ where
 }
 
 async fn render(args: &PrintArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version = jruby_build_properties(&args.version, &args.github.token)
-        .await?
-        .ruby_stdlib_version()?;
+    let stdlib_version =
+        jruby_build_properties(&args.version, &args.github.token, &GitHubHost::default())
+            .await?
+            .ruby_stdlib_version()?;
     render_jruby_changelog(&args.version, &stdlib_version, std::io::stdout())?;
     Ok(())
 }
 
 async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version = jruby_build_properties(&args.version, &args.github.token)
-        .await?
-        .ruby_stdlib_version()?;
+    let stdlib_version =
+        jruby_build_properties(&args.version, &args.github.token, &GitHubHost::default())
+            .await?
+            .ruby_stdlib_version()?;
 
     let ChangelogParts { title, content } = jruby_changelog_parts(&args.version, &stdlib_version);
     let outcome = devcenter::changelog_item_create(

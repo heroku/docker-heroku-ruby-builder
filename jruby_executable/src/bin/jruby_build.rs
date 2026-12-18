@@ -4,7 +4,7 @@ use fs_err::{self as fs, PathExt};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use shared::JRubyVersion;
-use shared::github::GitHubTokenArg;
+use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::inventory::checksum_from_path;
 use shared::jruby_version::JRubyKeys;
 use shared::s3::s3_url_exists;
@@ -67,9 +67,10 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     fs::create_dir_all(volume_cache_dir)?;
     fs::create_dir_all(volume_output_dir)?;
 
-    let ruby_stdlib_version = jruby_build_properties(version, &github.token)
-        .await?
-        .ruby_stdlib_version()?;
+    let ruby_stdlib_version =
+        jruby_build_properties(version, &github.token, &GitHubHost::default())
+            .await?
+            .ruby_stdlib_version()?;
 
     let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image);
     let primary = volume_output_dir.join(keys.primary_path());

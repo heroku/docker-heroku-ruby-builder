@@ -3,8 +3,8 @@
 pub mod github_releases;
 
 use reqwest::Url;
-use shared::github::{self, GitHubToken};
-use shared::{JRubyVersion, RubyDownloadVersion, parse_url};
+use shared::github::{self, GitHubHost, GitHubToken};
+use shared::{JRubyVersion, RubyDownloadVersion};
 
 /// Short: This struct parses a file based on the input jruby version to determine
 /// what Ruby version it targets.
@@ -106,8 +106,9 @@ impl BuildProperties {
 pub async fn jruby_build_properties(
     jruby_version: &JRubyVersion,
     gh_token: &GitHubToken,
+    host: &GitHubHost,
 ) -> Result<BuildProperties, Error> {
-    let url = build_properties_url(jruby_version);
+    let url = build_properties_url(jruby_version, host);
     let response = github::get_raw_with_retry(&url, gh_token).await?;
 
     Ok(BuildProperties {
@@ -116,10 +117,9 @@ pub async fn jruby_build_properties(
     })
 }
 
-fn build_properties_url(jruby_version: &JRubyVersion) -> Url {
-    let mut url =
-        parse_url("https://api.github.com/repos/jruby/jruby/contents/default.build.properties")
-            .expect("internal literal should be a valid URL");
+fn build_properties_url(jruby_version: &JRubyVersion, host: &GitHubHost) -> Url {
+    let mut url = host.host_url().clone();
+    url.set_path("/repos/jruby/jruby/contents/default.build.properties");
     url.query_pairs_mut()
         .append_pair("ref", &jruby_version.to_string());
     url
@@ -128,6 +128,7 @@ fn build_properties_url(jruby_version: &JRubyVersion) -> Url {
 #[cfg(test)]
 mod test {
     use indoc::formatdoc;
+    use shared::parse_url;
 
     use super::*;
 
@@ -171,7 +172,10 @@ mod test {
     fn test_jruby_stdlib_version_names_the_release_when_invalid() {
         let properties = BuildProperties {
             body: b"version.ruby=4.0\n".to_vec(),
-            url: build_properties_url(&JRubyVersion::parse("10.2.0.0").unwrap()),
+            url: build_properties_url(
+                &JRubyVersion::parse("10.2.0.0").unwrap(),
+                &GitHubHost::default(),
+            ),
         };
 
         let error = properties.ruby_stdlib_version().unwrap_err().to_string();
@@ -185,8 +189,19 @@ mod test {
         let version = JRubyVersion::parse("9.4.7.0").unwrap();
 
         assert_eq!(
-            build_properties_url(&version).as_str(),
+            build_properties_url(&version, &GitHubHost::default()).as_str(),
             "https://api.github.com/repos/jruby/jruby/contents/default.build.properties?ref=9.4.7.0"
+        );
+    }
+
+    #[test]
+    fn build_properties_url_uses_the_given_host() {
+        let version = JRubyVersion::parse("9.4.7.0").unwrap();
+        let host = GitHubHost::try_from("http://127.0.0.1:1234").unwrap();
+
+        assert_eq!(
+            build_properties_url(&version, &host).as_str(),
+            "http://127.0.0.1:1234/repos/jruby/jruby/contents/default.build.properties?ref=9.4.7.0"
         );
     }
 }
