@@ -1,5 +1,5 @@
 use crate::base_image::{DistroVersion, UnknownDistroVersion};
-use crate::s3::{S3_BASE, s3_url_exists};
+use crate::s3::{S3Host, s3_url_exists};
 use crate::{
     BaseImage, BuildTarget, Error, NonEmpty, TarDownloadPath, UrlParseError, download_tar,
     parse_url,
@@ -134,6 +134,12 @@ impl TryFrom<RawArtifact> for RubyArtifact {
     type Error = ArtifactError;
 
     fn try_from(artifact: RawArtifact) -> Result<Self, Self::Error> {
+        Self::new(artifact, &S3Host::default())
+    }
+}
+
+impl RubyArtifact {
+    pub fn new(artifact: RawArtifact, s3_host: &S3Host) -> Result<Self, ArtifactError> {
         let version = artifact.version.clone();
         if artifact.os != Os::Linux {
             return Err(ArtifactError::UnsupportedOs {
@@ -166,10 +172,11 @@ impl TryFrom<RawArtifact> for RubyArtifact {
             key: key.clone(),
             source,
         })?;
-        if url.origin() != S3_BASE.origin() {
+        if url.origin() != s3_host.host_url().origin() {
             return Err(ArtifactError::UrlOutsideBucket {
                 key,
                 url: Box::new(url),
+                s3_host: Box::new(s3_host.clone()),
             });
         }
         Ok(Self {
@@ -205,8 +212,12 @@ pub enum ArtifactError {
         source: UrlParseError,
     },
 
-    #[error("{key}: url {url} is not under {}", *S3_BASE)]
-    UrlOutsideBucket { key: VersionTarget, url: Box<Url> },
+    #[error("{key}: url {url} is not under {}", .s3_host.host_url())]
+    UrlOutsideBucket {
+        key: VersionTarget,
+        url: Box<Url>,
+        s3_host: Box<S3Host>,
+    },
 }
 
 /// Represents an inventory file in memory e.g. `ruby_inventory.toml`
@@ -717,6 +728,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::s3::S3_BASE;
     use sha2::Digest;
 
     fn artifact(version: &str, base_image: &str, arch: Arch) -> RawArtifact {
@@ -857,6 +869,19 @@ mod test {
                 "3.4.0 on heroku-24 (amd64): url https://example.com/ruby-3.4.0.tgz is not under {}",
                 *S3_BASE
             )
+        );
+    }
+
+    #[test]
+    fn accepts_url_under_the_given_bucket() {
+        let s3_host = S3Host::try_from("http://127.0.0.1:1234").unwrap();
+        let mut local = artifact("3.4.0", "heroku-24", Arch::Amd64);
+        local.url = "http://127.0.0.1:1234/heroku-24/amd64/ruby-3.4.0.tgz".to_owned();
+
+        assert!(RubyArtifact::try_from(local.clone()).is_err());
+        assert_eq!(
+            RubyArtifact::new(local, &s3_host).unwrap().url().as_str(),
+            "http://127.0.0.1:1234/heroku-24/amd64/ruby-3.4.0.tgz"
         );
     }
 
