@@ -5,7 +5,7 @@ use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use libherokubuildpack::inventory::artifact::Arch;
 use shared::JRubyVersion;
-use shared::github::GitHubTokenArg;
+use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::jruby_version::JRubyKeys;
 use shared::{BaseImage, source_dir};
 use std::error::Error;
@@ -43,9 +43,10 @@ async fn jruby_check(args: &RubyArgs) -> Result<(), Box<dyn Error>> {
         github,
     } = args;
 
-    let jruby_stdlib_version = jruby_build_properties(version, &github.token)
-        .await?
-        .ruby_stdlib_version()?;
+    let jruby_stdlib_version =
+        jruby_build_properties(version, &github.token, &GitHubHost::default())
+            .await?
+            .ruby_stdlib_version()?;
 
     // Log progress to STDERR, print results to STDOUT directly
     let start = Instant::now();

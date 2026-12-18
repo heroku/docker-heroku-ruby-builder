@@ -312,7 +312,7 @@ async fn jruby_last_modified(
 
     let mut set = JoinSet::new();
     for (version, targets) in builds_by_version {
-        let stdlib = match jruby_build_properties(&version, gh_token)
+        let stdlib = match jruby_build_properties(&version, gh_token, &GitHubHost::default())
             .await
             .and_then(|props| props.ruby_stdlib_version())
         {
@@ -399,7 +399,7 @@ async fn jruby_call(
 
         let mut set = JoinSet::new();
         for (version, targets) in builds_by_version {
-            let stdlib = match jruby_build_properties(&version, gh_token)
+            let stdlib = match jruby_build_properties(&version, gh_token, &GitHubHost::default())
                 .await
                 .and_then(|props| props.ruby_stdlib_version())
             {

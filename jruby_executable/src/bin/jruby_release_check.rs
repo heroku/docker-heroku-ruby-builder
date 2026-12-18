@@ -55,7 +55,7 @@ async fn resolve_stdlib_version(
     version: JRubyVersion,
     gh_token: GitHubToken,
 ) -> Result<(JRubyVersion, RubyDownloadVersion), Box<dyn Error + Send + Sync>> {
-    let stdlib = jruby_build_properties(&version, &gh_token)
+    let stdlib = jruby_build_properties(&version, &gh_token, &GitHubHost::default())
         .await
         .and_then(|props| props.ruby_stdlib_version())?;
     Ok((version, stdlib))
