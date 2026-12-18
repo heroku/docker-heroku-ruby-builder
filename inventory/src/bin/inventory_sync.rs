@@ -57,6 +57,7 @@ struct RebuildChecksums(bool);
 struct Hosts {
     ruby_index: RubyLangHost,
     s3_host: S3Host,
+    github: GitHubHost,
 }
 
 async fn call(args: &Args, hosts: &Hosts) -> Result<(), NonEmpty<Box<dyn Error>>> {
@@ -84,6 +85,7 @@ async fn call(args: &Args, hosts: &Hosts) -> Result<(), NonEmpty<Box<dyn Error>>
         &args.min_jruby_version,
         &args.github.token,
         args.rebuild_checksums,
+        hosts,
     )
     .await
     {
@@ -300,6 +302,7 @@ fn jruby_builds_to_sync(
 async fn jruby_last_modified(
     builds: &BTreeSet<(JRubyVersion, BuildTarget)>,
     gh_token: &GitHubToken,
+    hosts: &Hosts,
 ) -> (
     BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>>,
     Vec<Box<dyn Error>>,
@@ -312,7 +315,7 @@ async fn jruby_last_modified(
 
     let mut set = JoinSet::new();
     for (version, targets) in builds_by_version {
-        let stdlib = match jruby_build_properties(&version, gh_token, &GitHubHost::default())
+        let stdlib = match jruby_build_properties(&version, gh_token, &hosts.github)
             .await
             .and_then(|props| props.ruby_stdlib_version())
         {
@@ -324,8 +327,8 @@ async fn jruby_last_modified(
         };
 
         for target in targets {
-            let url = JRubyKeys::new(&version, &stdlib, &target.base_image)
-                .primary_url(&S3Host::default());
+            let url =
+                JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url(&hosts.s3_host);
             let version = version.clone();
             set.spawn(async move {
                 let Some(headers) = s3_url_exists(url.clone()).await? else {
@@ -352,21 +355,22 @@ async fn jruby_call(
     min_jruby: &JRubyVersion,
     gh_token: &GitHubToken,
     rebuild_checksums: RebuildChecksums,
+    hosts: &Hosts,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory = read_inventory(jruby_inventory, &S3Host::default())?;
+    let mut inventory = read_inventory(jruby_inventory, &hosts.s3_host)?;
     let held: BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet("Fetching releases");
-    let releases = github_releases::fetch_releases(gh_token, &GitHubHost::default())
+    let releases = github_releases::fetch_releases(gh_token, &hosts.github)
         .await
         .unwrap_drain_errs(&mut errors);
     print::bullet(format!("Found {} total releases", releases.len()));
 
     print::bullet("Checking stale builds");
     let (found, last_modified_errors) =
-        jruby_last_modified(&held.keys().cloned().collect(), gh_token).await;
+        jruby_last_modified(&held.keys().cloned().collect(), gh_token, hosts).await;
     errors.extend(last_modified_errors);
     let stale: BTreeSet<(JRubyVersion, BuildTarget)> = held
         .iter()
@@ -400,7 +404,7 @@ async fn jruby_call(
 
         let mut set = JoinSet::new();
         for (version, targets) in builds_by_version {
-            let stdlib = match jruby_build_properties(&version, gh_token, &GitHubHost::default())
+            let stdlib = match jruby_build_properties(&version, gh_token, &hosts.github)
                 .await
                 .and_then(|props| props.ruby_stdlib_version())
             {
@@ -414,19 +418,15 @@ async fn jruby_call(
             for target in targets {
                 let permits = Arc::clone(&permits);
                 let url = JRubyKeys::new(&version, &stdlib, &target.base_image)
-                    .primary_url(&S3Host::default());
+                    .primary_url(&hosts.s3_host);
                 let version = version.clone();
+                let s3_host = hosts.s3_host.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;
                     let download = if s3_url_exists(url.clone()).await?.is_some() {
                         Download::Added(
-                            download_sha7_artifact(
-                                &url,
-                                &(&version).into(),
-                                target,
-                                &S3Host::default(),
-                            )
-                            .await?,
+                            download_sha7_artifact(&url, &(&version).into(), target, &s3_host)
+                                .await?,
                         )
                     } else {
                         Download::NotBuilt(url)
@@ -629,6 +629,7 @@ mod tests {
             &Hosts {
                 ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
                 s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
             },
         ));
         let errors: Vec<String> = result
