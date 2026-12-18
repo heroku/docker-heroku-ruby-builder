@@ -444,4 +444,24 @@ mod test {
         📣 Published: Ruby version 3.4.1 is now available [DEVCENTER_HOST]/changelog-items/7
         ");
     }
+
+    #[tokio::test]
+    async fn prints_the_changelog() {
+        let cli = Cli::try_parse_from(["ruby_changelog", "print", "--version", "3.2.3"]).unwrap();
+        let mut stdout = Vec::new();
+
+        call(&cli, &Hosts::default(), &mut stdout).await.unwrap();
+
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @r#"
+        ## Ruby version 3.2.3 is now available
+
+        [Ruby v3.2.3](/articles/ruby-support#ruby-versions) is now available on Heroku. To run your app using this version of Ruby, add the following `ruby` directive to your Gemfile:
+
+        ```ruby
+        ruby "3.2.3"
+        ```
+
+        For more information on [Ruby 3.2.3, you can view the release announcement](https://www.ruby-lang.org/en/news/).
+        "#);
+    }
 }
