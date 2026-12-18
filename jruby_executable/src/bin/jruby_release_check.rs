@@ -10,7 +10,7 @@ use fs_err as fs;
 use jruby_executable::github_releases::{self, RELEASES_URL};
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
-use shared::github::{GitHubToken, GitHubTokenArg};
+use shared::github::{GitHubHost, GitHubToken, GitHubTokenArg};
 use shared::jruby_version::JRubyKeys;
 use shared::s3::s3_head_urls;
 use shared::{BaseImage, JRubyVersion};
@@ -84,7 +84,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     // a `String` would throw that away. Text is produced only when we print/return.
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let gh_token = &args.github.token;
-    let releases = github_releases::fetch_releases(gh_token)
+    let releases = github_releases::fetch_releases(gh_token, &GitHubHost::default())
         .await
         .unwrap_drain_errs(&mut errors);
 

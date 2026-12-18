@@ -6,7 +6,7 @@ use clap::builder::TypedValueParser;
 use clap::{ArgAction, Parser};
 use fs_err as fs;
 use jruby_executable::{github_releases, jruby_build_properties};
-use shared::github::{GitHubToken, GitHubTokenArg};
+use shared::github::{GitHubHost, GitHubToken, GitHubTokenArg};
 use shared::inventory::{
     RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
 };
@@ -358,7 +358,7 @@ async fn jruby_call(
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet("Fetching releases");
-    let releases = github_releases::fetch_releases(gh_token)
+    let releases = github_releases::fetch_releases(gh_token, &GitHubHost::default())
         .await
         .unwrap_drain_errs(&mut errors);
     print::bullet(format!("Found {} total releases", releases.len()));
