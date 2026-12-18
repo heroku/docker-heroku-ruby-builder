@@ -3,6 +3,7 @@ use clap::Parser;
 use fs_err as fs;
 use shared::NonEmpty;
 use shared::inventory::{AllowedChanges, inventory_check};
+use shared::s3::S3Host;
 use std::error::Error;
 use std::path::PathBuf;
 
@@ -30,7 +31,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
     };
     let old = fs::read_to_string(&args.old).map_err(|error| NonEmpty::new(error.into()))?;
     let new = fs::read_to_string(&args.new).map_err(|error| NonEmpty::new(error.into()))?;
-    match inventory_check(&old, &new, allowed)
+    match inventory_check(&old, &new, allowed, &S3Host::default())
         .await
         .map_err(|errors| errors.map(|error| Box::new(error) as Box<dyn Error>))?
     {

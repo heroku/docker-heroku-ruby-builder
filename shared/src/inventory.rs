@@ -444,11 +444,12 @@ pub async fn inventory_check(
     old: &str,
     new: &str,
     allowed: AllowedChanges,
+    s3_host: &S3Host,
 ) -> Result<Option<NonEmpty<InventoryChange>>, NonEmpty<InventoryCheckError>> {
     let Some(ChangeReview {
         changes,
         mut errors,
-    }) = review_changes(old, new, allowed)?
+    }) = review_changes(old, new, allowed, s3_host)?
     else {
         return Ok(None);
     };
@@ -473,8 +474,12 @@ fn review_changes(
     old: &str,
     new: &str,
     allowed: AllowedChanges,
+    s3_host: &S3Host,
 ) -> Result<Option<ChangeReview>, NonEmpty<InventoryCheckError>> {
-    let (old, new) = match (old.parse::<RubyInventory>(), new.parse::<RubyInventory>()) {
+    let (old, new) = match (
+        RubyInventory::parse(old, s3_host),
+        RubyInventory::parse(new, s3_host),
+    ) {
         (Ok(old), Ok(new)) => (old, new),
         (Err(old), Ok(_)) => return Err(NonEmpty::new(InventoryCheckError::Old(old))),
         (Ok(_), Err(new)) => return Err(NonEmpty::new(InventoryCheckError::New(new))),
@@ -983,9 +988,14 @@ mod test {
     #[tokio::test]
     async fn check_with_no_changes_downloads_nothing() {
         let contents = inventory(vec![artifact("3.4.0", "heroku-24", Arch::Amd64)]).to_string();
-        let changes = inventory_check(&contents, &contents, AllowedChanges::AddOrChange)
-            .await
-            .unwrap();
+        let changes = inventory_check(
+            &contents,
+            &contents,
+            AllowedChanges::AddOrChange,
+            &S3Host::default(),
+        )
+        .await
+        .unwrap();
         assert!(changes.is_none());
     }
 
@@ -1006,7 +1016,7 @@ mod test {
             .unwrap()
             .to_string();
         let new = inventory(vec![rebuilt, artifact("3.4.1", "heroku-24", Arch::Amd64)]).to_string();
-        let review = review_changes(&old, &new, AllowedChanges::AddOrChange)
+        let review = review_changes(&old, &new, AllowedChanges::AddOrChange, &S3Host::default())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1045,7 +1055,7 @@ mod test {
         ])
         .to_string();
         let new = inventory(vec![artifact("3.4.0", "heroku-24", Arch::Amd64)]).to_string();
-        let review = review_changes(&old, &new, AllowedChanges::Any)
+        let review = review_changes(&old, &new, AllowedChanges::Any, &S3Host::default())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1058,16 +1068,22 @@ mod test {
 
     #[tokio::test]
     async fn check_names_which_inventory_failed_to_parse() {
-        let errors = inventory_check("", "artifacts = []\n", AllowedChanges::AddOrChange)
-            .await
-            .unwrap_err();
+        let errors = inventory_check(
+            "",
+            "artifacts = []\n",
+            AllowedChanges::AddOrChange,
+            &S3Host::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(matches!(errors.first(), InventoryCheckError::Old(_)));
     }
 
     #[test]
     fn review_reports_both_inventories_when_neither_parses() {
-        let errors = review_changes("", "", AllowedChanges::AddOrChange).unwrap_err();
+        let errors =
+            review_changes("", "", AllowedChanges::AddOrChange, &S3Host::default()).unwrap_err();
         assert_eq!(errors.len(), 2);
         assert!(matches!(errors[0], InventoryCheckError::Old(_)));
         assert!(matches!(errors[1], InventoryCheckError::New(_)));
