@@ -3,7 +3,9 @@
 //! - [`changelog_item_create`] - Create a changelog entry.
 //! - [`changelog_summary`] - Summary of the changelog creation for workflow summary.
 
-use crate::{MAX_RETRY_ATTEMPTS, RETRY_DELAY, parse_url, with_retries, with_retries_if};
+use crate::{
+    MAX_RETRY_ATTEMPTS, RETRY_DELAY, UrlParseError, parse_url, with_retries, with_retries_if,
+};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
@@ -15,6 +17,33 @@ static DEVCENTER_HOST: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
     parse_url("https://devcenter.heroku.com").expect("internal literal should be a valid URL")
 });
 const MAX_PER_PAGE: u32 = 120;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DevCenterHost(Url);
+
+impl TryFrom<&str> for DevCenterHost {
+    type Error = UrlParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(Self(parse_url(value)?))
+    }
+}
+
+impl DevCenterHost {
+    pub fn new(host: Url) -> Self {
+        Self(host)
+    }
+
+    pub fn host_url(&self) -> &Url {
+        &self.0
+    }
+}
+
+impl Default for DevCenterHost {
+    fn default() -> Self {
+        Self(DEVCENTER_HOST.clone())
+    }
+}
 
 /// The `--devcenter-token` CLI argument
 ///
