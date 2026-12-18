@@ -67,6 +67,7 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::prelude::*;
 
     #[test]
     fn get_help() {
@@ -81,5 +82,112 @@ mod tests {
               --allow-inventory-change  By default only additions and changes are allowed. Set this flag to allow removals [env: ALLOW_INVENTORY_CHANGE=]
           -h, --help                    Print help
         ");
+    }
+
+    fn artifact(host: &str, version: &str, sha256: &str) -> String {
+        let sha7 = &sha256[..7];
+        indoc::formatdoc! {r#"
+            [[artifacts]]
+            version = "{version}"
+            os = "linux"
+            arch = "amd64"
+            url = "{host}/heroku-24/amd64/ruby-{version}-{sha7}.tgz"
+            checksum = "sha256:{sha256}"
+
+            [artifacts.metadata]
+            timestamp = "2026-12-16T12:00:00Z"
+            distro_version = "24.04"
+        "#}
+    }
+
+    fn run(server: &MockServer, old: &str, new: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = dir.path().join("old.toml");
+        let new_path = dir.path().join("new.toml");
+        fs::write(&old_path, old).unwrap();
+        fs::write(&new_path, new).unwrap();
+
+        let result = shared::silence_print(call(
+            &Args::parse_from([
+                "inventory_check",
+                "--old",
+                &old_path.display().to_string(),
+                "--new",
+                &new_path.display().to_string(),
+            ]),
+            &Hosts {
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        result
+            .err()
+            .iter()
+            .flat_map(|errors| errors.iter())
+            .map(|error| error.to_string().replace(&server.base_url(), "[S3_HOST]"))
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn downloads_only_added_artifacts() {
+        let server = MockServer::start_async().await;
+        let unchanged = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/heroku-24/amd64/ruby-3.4.0-ab4a95a.tgz");
+                then.status(200).body("ruby-3.4.0");
+            })
+            .await;
+        let added = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/heroku-24/amd64/ruby-3.4.1-dcb330b.tgz");
+                then.status(200).body("ruby-3.4.1");
+            })
+            .await;
+
+        let host = server.base_url();
+        let old = artifact(
+            &host,
+            "3.4.0",
+            "ab4a95a69dba00f57f241fdfc5a2e01ace282b7e36640127f88d9110289cd7c2",
+        );
+        let new = format!(
+            "{old}\n{}",
+            artifact(
+                &host,
+                "3.4.1",
+                "dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7",
+            )
+        );
+
+        assert_eq!(Vec::<String>::new(), run(&server, &old, &new));
+        unchanged.assert_calls_async(0).await;
+        added.assert_calls_async(1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rejects_an_added_artifact_with_the_wrong_checksum() {
+        let server = MockServer::start_async().await;
+        let added = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/heroku-24/amd64/ruby-3.4.1-dcb330b.tgz");
+                then.status(200).body("corrupted");
+            })
+            .await;
+
+        let new = artifact(
+            &server.base_url(),
+            "3.4.1",
+            "dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7",
+        );
+
+        let errors = run(&server, "artifacts = []", &new);
+        added.assert_calls_async(1).await;
+        insta::assert_debug_snapshot!(errors, @r#"
+        [
+            "[S3_HOST]/heroku-24/amd64/ruby-3.4.1-dcb330b.tgz: checksum mismatch, expected sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7 got sha256:3dbb3963d11aa418de8b61f846c3dbd5af43b40d252842adb823f90936fe6920",
+        ]
+        "#);
     }
 }
