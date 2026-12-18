@@ -214,6 +214,9 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::Method::HEAD;
+    use httpmock::prelude::*;
+    use shared::ALL_ARCHITECTURES;
 
     #[test]
     fn test_retain_releases_gte() {
@@ -247,5 +250,109 @@ mod tests {
           -h, --help
                   Print help
         ");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lists_versions_missing_from_s3() {
+        let server = MockServer::start_async().await;
+        let releases = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/releases")
+                    .query_param("per_page", "100");
+                then.status(200).body(
+                    r#"[
+                        {"tag_name": "9.4.6.0", "prerelease": false},
+                        {"tag_name": "9.4.8.0", "prerelease": false},
+                        {"tag_name": "10.0.0.0", "prerelease": false},
+                        {"tag_name": "10.0.1.0", "prerelease": true}
+                    ]"#,
+                );
+            })
+            .await;
+        let properties_9_4_8_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let properties_10_0_0_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "10.0.0.0");
+                then.status(200).body("version.ruby=3.4.2\n");
+            })
+            .await;
+
+        let present_primary = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-9.4.8.0.tgz");
+                then.status(200);
+            })
+            .await;
+        let present_per_base_image = server
+            .mock_async(|when, then| {
+                when.method(HEAD)
+                    .path_suffix("/ruby-3.1.4-jruby-9.4.8.0.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing_primary = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-10.0.0.0.tgz");
+                then.status(404);
+            })
+            .await;
+        let missing_per_base_image = server
+            .mock_async(|when, then| {
+                when.method(HEAD)
+                    .path_suffix("/ruby-3.4.2-jruby-10.0.0.0.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.json");
+        let result = shared::silence_print(call(
+            Args::parse_from([
+                "jruby_release_check",
+                "--gh-token=test-token",
+                "--minimum-version=9.4.7.0",
+                "--output",
+                &output.display().to_string(),
+            ]),
+            &Hosts {
+                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<String> = result
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect();
+
+        let per_base_image = BaseImage::all().len() * (1 + ALL_ARCHITECTURES.len());
+        assert_eq!(Vec::<String>::new(), errors);
+        releases.assert_calls_async(1).await;
+        properties_9_4_8_0.assert_calls_async(1).await;
+        properties_10_0_0_0.assert_calls_async(1).await;
+        present_primary.assert_calls_async(1).await;
+        present_per_base_image
+            .assert_calls_async(per_base_image)
+            .await;
+        missing_primary.assert_calls_async(1).await;
+        missing_per_base_image
+            .assert_calls_async(per_base_image)
+            .await;
+        insta::assert_snapshot!(fs_err::read_to_string(&output).unwrap(), @r#"
+        [
+          "10.0.0.0"
+        ]
+        "#);
     }
 }

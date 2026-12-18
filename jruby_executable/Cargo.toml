@@ -41,5 +41,6 @@ tokio = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+httpmock = { workspace = true }
 insta = { workspace = true }
 pretty_assertions = { workspace = true }
