@@ -7,7 +7,7 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
-use jruby_executable::github_releases::{self, RELEASES_URL};
+use jruby_executable::github_releases::{self, releases_url};
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
 use shared::github::{GitHubHost, GitHubToken, GitHubTokenArg};
@@ -34,6 +34,12 @@ struct Args {
     output: PathBuf,
 }
 
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    github: GitHubHost,
+    s3_host: S3Host,
+}
+
 /// Keep only the releases at or above `minimum`, narrowing the full release
 /// listing down to the versions worth checking on S3.
 ///
@@ -54,8 +60,9 @@ fn retain_releases_gte(releases: &[JRubyVersion], minimum: &JRubyVersion) -> Vec
 async fn resolve_stdlib_version(
     version: JRubyVersion,
     gh_token: GitHubToken,
+    host: GitHubHost,
 ) -> Result<(JRubyVersion, RubyDownloadVersion), Box<dyn Error + Send + Sync>> {
-    let stdlib = jruby_build_properties(&version, &gh_token, &GitHubHost::default())
+    let stdlib = jruby_build_properties(&version, &gh_token, &host)
         .await
         .and_then(|props| props.ruby_stdlib_version())?;
     Ok((version, stdlib))
@@ -72,11 +79,14 @@ struct StageError {
     source: Box<dyn Error + Send + Sync>,
 }
 
-async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
+async fn call(args: Args, hosts: &Hosts) -> Result<(), Vec<Box<dyn Error>>> {
     print::h2("Checking for new JRuby releases");
     print::bullet(format!("Minimum version: {}", args.minimum_version));
 
-    print::h2(format!("Fetching releases from {}", *RELEASES_URL));
+    print::h2(format!(
+        "Fetching releases from {}",
+        releases_url(&hosts.github)
+    ));
     // Type erasure at the last responsible moment: upstream code stays strongly
     // typed for as long as it can, and only here -- where many unrelated failures
     // are integrated into one report -- do we collapse them to `dyn Error`. This is
@@ -84,7 +94,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     // a `String` would throw that away. Text is produced only when we print/return.
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
     let gh_token = &args.github.token;
-    let releases = github_releases::fetch_releases(gh_token, &GitHubHost::default())
+    let releases = github_releases::fetch_releases(gh_token, &hosts.github)
         .await
         .unwrap_drain_errs(&mut errors);
 
@@ -100,7 +110,11 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
     print::bullet("Ruby stdlib versions");
     let mut stdlib_set = JoinSet::new();
     for version in versions_to_check {
-        stdlib_set.spawn(resolve_stdlib_version(version, gh_token.clone()));
+        stdlib_set.spawn(resolve_stdlib_version(
+            version,
+            gh_token.clone(),
+            hosts.github.clone(),
+        ));
     }
 
     let mut resolved = Vec::new();
@@ -135,7 +149,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
         .flat_map(|(version, stdlib)| {
             BaseImage::all().into_iter().flat_map(move |base_image| {
                 JRubyKeys::new(version, stdlib, &base_image)
-                    .urls(&S3Host::default())
+                    .urls(&hosts.s3_host)
                     .into_iter()
                     .map(move |url| (url, version.clone()))
             })
@@ -184,7 +198,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    match call(args).await {
+    match call(args, &Hosts::default()).await {
         Ok(()) => print::bullet("Done"),
         Err(errors) => {
             print::error("❌ Failed ❌");
