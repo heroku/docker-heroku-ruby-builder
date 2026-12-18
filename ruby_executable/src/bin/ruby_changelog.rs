@@ -89,7 +89,11 @@ where
     Ok(io)
 }
 
-async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
+async fn create(
+    args: &DevcenterArgs,
+    hosts: &Hosts,
+    mut io: impl Write,
+) -> Result<(), Box<dyn Error>> {
     let ChangelogParts { title, content } = ruby_changelog_parts(&args.version);
     let outcome = devcenter::changelog_item_create(
         &args.heroku_devcenter.token,
@@ -103,7 +107,7 @@ async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error
     .await?;
 
     // Print to GHA log
-    println!("{outcome}");
+    writeln!(io, "{outcome}")?;
     // Write to workflow summary
     if let Some(path) = args.summary_file.as_deref() {
         fs_err::OpenOptions::new()
@@ -120,15 +124,17 @@ async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error
     Ok(())
 }
 
+async fn call(cli: &Cli, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
+    match &cli.command {
+        Command::Print(args) => render_changelog(&args.version, io).map(|_| ()),
+        Command::Devcenter(args) => create(args, hosts, io).await,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let result = match &cli.command {
-        Command::Print(args) => render_changelog(&args.version, std::io::stdout()).map(|_| ()),
-        Command::Devcenter(args) => create(args, &Hosts::default()).await,
-    };
-
-    if let Err(error) = result {
+    if let Err(error) = call(&cli, &Hosts::default(), std::io::stdout()).await {
         print::error(formatdoc! {"
             ❌ Command failed ❌
 
@@ -349,7 +355,7 @@ mod test {
 
     const TITLE: &str = "Ruby version 3.4.1 is now available";
 
-    async fn run_devcenter(server: &MockServer, status: &str) -> String {
+    async fn run_devcenter(server: &MockServer, status: &str) -> (String, String) {
         let dir = tempfile::tempdir().unwrap();
         let summary = dir.path().join("summary.md");
         let cli = Cli::try_parse_from([
@@ -364,18 +370,17 @@ mod test {
             summary.to_str().unwrap(),
         ])
         .unwrap();
-        let Command::Devcenter(args) = cli.command else {
-            panic!("expected the devcenter subcommand");
-        };
         let hosts = Hosts {
             devcenter: DevCenterHost::try_from(server.base_url().as_str()).unwrap(),
         };
+        let mut stdout = Vec::new();
 
-        create(&args, &hosts).await.unwrap();
+        call(&cli, &hosts, &mut stdout).await.unwrap();
 
-        fs_err::read_to_string(&summary)
+        let summary = fs_err::read_to_string(&summary)
             .unwrap()
-            .replace(&server.base_url(), "[DEVCENTER_HOST]")
+            .replace(&server.base_url(), "[DEVCENTER_HOST]");
+        (String::from_utf8(stdout).unwrap(), summary)
     }
 
     #[tokio::test]
@@ -393,9 +398,10 @@ mod test {
             })
             .await;
 
-        let summary = run_devcenter(&server, "draft").await;
+        let (stdout, summary) = run_devcenter(&server, "draft").await;
 
         post.assert_calls_async(1).await;
+        insta::assert_snapshot!(stdout, @"Created changelog item id=42 (draft)");
         insta::assert_snapshot!(summary, @r"
         ### Dev Center changelog
 
@@ -427,10 +433,11 @@ mod test {
             })
             .await;
 
-        let summary = run_devcenter(&server, "published").await;
+        let (stdout, summary) = run_devcenter(&server, "published").await;
 
         scan.assert_calls_async(1).await;
         post.assert_calls_async(1).await;
+        insta::assert_snapshot!(stdout, @"Created changelog item id=7 (published)");
         insta::assert_snapshot!(summary, @r"
         ### Dev Center changelog
 
