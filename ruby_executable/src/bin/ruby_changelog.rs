@@ -142,6 +142,7 @@ async fn main() {
 mod test {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
 
     fn parts(version: &str) -> ChangelogParts {
@@ -343,6 +344,97 @@ mod test {
               --summary-file <SUMMARY_FILE>  Optional file to append a Markdown summary (with the entry's URL) to, e.g. `$GITHUB_STEP_SUMMARY`
               --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
+        ");
+    }
+
+    const TITLE: &str = "Ruby version 3.4.1 is now available";
+
+    async fn run_devcenter(server: &MockServer, status: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let summary = dir.path().join("summary.md");
+        let cli = Cli::try_parse_from([
+            "ruby_changelog",
+            "devcenter",
+            "--version",
+            "3.4.1",
+            "--devcenter-token=test-token",
+            "--status",
+            status,
+            "--summary-file",
+            summary.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Command::Devcenter(args) = cli.command else {
+            panic!("expected the devcenter subcommand");
+        };
+        let hosts = Hosts {
+            devcenter: DevCenterHost::try_from(server.base_url().as_str()).unwrap(),
+        };
+
+        create(&args, &hosts).await.unwrap();
+
+        fs_err::read_to_string(&summary)
+            .unwrap()
+            .replace(&server.base_url(), "[DEVCENTER_HOST]")
+    }
+
+    #[tokio::test]
+    async fn drafts_a_changelog_entry() {
+        let server = MockServer::start_async().await;
+        let post = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .header("authorization", "Basic OnRlc3QtdG9rZW4=")
+                    .json_body_includes(format!(r#"{{"changelog_item":{{"title":"{TITLE}"}}}}"#));
+                then.status(201).body(format!(
+                    r#"{{"id":42,"title":"{TITLE}","published_at":null}}"#
+                ));
+            })
+            .await;
+
+        let summary = run_devcenter(&server, "draft").await;
+
+        post.assert_calls_async(1).await;
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📝 Drafted (visible to Dev Center admins): Ruby version 3.4.1 is now available [DEVCENTER_HOST]/changelog-items/42
+        ");
+    }
+
+    #[tokio::test]
+    async fn publishes_a_changelog_entry_after_checking_for_duplicates() {
+        let server = MockServer::start_async().await;
+        let scan = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/api/v1/private/changelog_items")
+                    .query_param("query", TITLE);
+                then.status(200).body(r#"{"results":[],"next_page":null}"#);
+            })
+            .await;
+        let post = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .json_body_includes(format!(
+                        r#"{{"changelog_item":{{"title":"{TITLE}","published":"true"}}}}"#
+                    ));
+                then.status(201).body(format!(
+                    r#"{{"id":7,"title":"{TITLE}","published_at":"2026-12-18T00:00:00Z"}}"#
+                ));
+            })
+            .await;
+
+        let summary = run_devcenter(&server, "published").await;
+
+        scan.assert_calls_async(1).await;
+        post.assert_calls_async(1).await;
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📣 Published: Ruby version 3.4.1 is now available [DEVCENTER_HOST]/changelog-items/7
         ");
     }
 }
