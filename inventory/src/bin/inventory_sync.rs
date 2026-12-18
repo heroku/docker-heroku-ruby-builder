@@ -708,6 +708,161 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adds_jruby_builds_found_on_s3() {
+        let server = MockServer::start_async().await;
+        let releases = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/releases")
+                    .query_param("per_page", "100");
+                then.status(200).body(
+                    r#"[
+                        {"tag_name": "9.4.6.0", "prerelease": false},
+                        {"tag_name": "9.4.8.0", "prerelease": false},
+                        {"tag_name": "10.0.0.0", "prerelease": false},
+                        {"tag_name": "10.0.1.0", "prerelease": true}
+                    ]"#,
+                );
+            })
+            .await;
+        let properties_9_4_8_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let properties_10_0_0_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "10.0.0.0");
+                then.status(200).body("version.ruby=3.4.2\n");
+            })
+            .await;
+
+        let present = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-9.4.8.0.tgz");
+                then.status(200);
+            })
+            .await;
+        let download = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/jruby/jruby-9.4.8.0.tgz");
+                then.status(200)
+                    .header("Last-Modified", "Wed, 16 Dec 2026 12:00:00 GMT")
+                    .body("jruby-9.4.8.0");
+            })
+            .await;
+        let sha7 = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-9.4.8.0-52b5716.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-10.0.0.0.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inventory = dir.path().join("jruby_inventory.toml");
+        fs::write(&inventory, "artifacts = []").unwrap();
+
+        let result = shared::silence_print(jruby_call(
+            &inventory,
+            &jruby("9.4.7.0"),
+            &GitHubToken::try_from("test-token").unwrap(),
+            RebuildChecksums(false),
+            &Hosts {
+                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<String> = result
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect();
+
+        assert_eq!(Vec::<String>::new(), errors);
+        releases.assert_calls_async(1).await;
+        properties_9_4_8_0.assert_calls_async(1).await;
+        properties_10_0_0_0.assert_calls_async(1).await;
+        present.assert_calls_async(build_matrix().len()).await;
+        download.assert_calls_async(build_matrix().len()).await;
+        sha7.assert_calls_async(build_matrix().len()).await;
+        missing.assert_calls_async(build_matrix().len()).await;
+        insta::assert_snapshot!(
+            fs::read_to_string(&inventory)
+                .unwrap()
+                .replace(server.base_url().as_str(), "[S3_HOST]"),
+            @r#"
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "22.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+        "#
+        );
+    }
+
     #[test]
     fn get_help() {
         insta::assert_snapshot!(shared::help(Args::command(), &[]), @r"
