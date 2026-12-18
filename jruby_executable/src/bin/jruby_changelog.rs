@@ -3,8 +3,8 @@ use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
-use shared::devcenter::{NewChangelogItem, Status};
-use shared::github::GitHubTokenArg;
+use shared::devcenter::{DevCenterHost, NewChangelogItem, Status};
+use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::{JRubyVersion, devcenter};
 use std::{error::Error, io::Write, path::PathBuf};
 
@@ -48,6 +48,12 @@ struct DevcenterArgs {
     heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
 }
 
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    github: GitHubHost,
+    devcenter: DevCenterHost,
+}
+
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
 /// Center API receives them in distinct fields.
 struct ChangelogParts {
@@ -87,16 +93,20 @@ where
     Ok(io)
 }
 
-async fn render(args: &PrintArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version = jruby_build_properties(&args.version, &args.github.token)
+async fn render(args: &PrintArgs, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
+    let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
         .await?
         .ruby_stdlib_version()?;
-    render_jruby_changelog(&args.version, &stdlib_version, std::io::stdout())?;
+    render_jruby_changelog(&args.version, &stdlib_version, io)?;
     Ok(())
 }
 
-async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version = jruby_build_properties(&args.version, &args.github.token)
+async fn create(
+    args: &DevcenterArgs,
+    hosts: &Hosts,
+    mut io: impl Write,
+) -> Result<(), Box<dyn Error>> {
+    let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
         .await?
         .ruby_stdlib_version()?;
 
@@ -108,12 +118,12 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             content,
             status: args.status.clone(),
         },
-        None,
+        Some(hosts.devcenter.host_url()),
     )
     .await?;
 
     // Print to GHA log
-    println!("{outcome}");
+    writeln!(io, "{outcome}")?;
     // Write to workflow summary
     if let Some(path) = args.summary_file.as_deref() {
         fs_err::OpenOptions::new()
@@ -121,21 +131,26 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             .create(true)
             .open(path)
             .and_then(|mut file| {
-                file.write_all(devcenter::changelog_summary(&outcome, None).as_bytes())
+                file.write_all(
+                    devcenter::changelog_summary(&outcome, Some(hosts.devcenter.host_url()))
+                        .as_bytes(),
+                )
             })?;
     }
     Ok(())
 }
 
+async fn call(cli: &Cli, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
+    match &cli.command {
+        Command::Print(args) => render(args, hosts, io).await,
+        Command::Devcenter(args) => create(args, hosts, io).await,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let result = match &cli.command {
-        Command::Print(args) => render(args).await,
-        Command::Devcenter(args) => create(args).await,
-    };
-
-    if let Err(error) = result {
+    if let Err(error) = call(&cli, &Hosts::default(), std::io::stdout()).await {
         print::error(formatdoc! {"
             ❌ Command failed ❌
 
@@ -149,6 +164,7 @@ async fn main() {
 mod test {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
 
     fn parts(version: &str) -> ChangelogParts {
@@ -336,5 +352,106 @@ mod test {
               --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
         ");
+    }
+
+    #[tokio::test]
+    async fn drafts_a_changelog_entry_with_the_stdlib_version_from_github() {
+        let github = MockServer::start_async().await;
+        let devcenter = MockServer::start_async().await;
+        let properties = github
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let post = devcenter
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .body_includes(r#"ruby \"3.1.4\", engine: \"jruby\", engine_version: \"9.4.8.0\""#);
+                then.status(201).body(
+                    r#"{"id":42,"title":"JRuby version 9.4.8.0 is now available","published_at":null}"#,
+                );
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let summary = dir.path().join("summary.md");
+        let cli = Cli::try_parse_from([
+            "jruby_changelog",
+            "devcenter",
+            "--version",
+            "9.4.8.0",
+            "--gh-token=test-token",
+            "--devcenter-token=test-token",
+            "--status",
+            "draft",
+            "--summary-file",
+            summary.to_str().unwrap(),
+        ])
+        .unwrap();
+        let hosts = Hosts {
+            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
+            devcenter: DevCenterHost::try_from(devcenter.base_url().as_str()).unwrap(),
+        };
+        let mut stdout = Vec::new();
+
+        call(&cli, &hosts, &mut stdout).await.unwrap();
+
+        properties.assert_calls_async(1).await;
+        post.assert_calls_async(1).await;
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @"Created changelog item id=42 (draft)");
+        let summary = fs_err::read_to_string(&summary)
+            .unwrap()
+            .replace(&devcenter.base_url(), "[DEVCENTER_HOST]");
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📝 Drafted (visible to Dev Center admins): JRuby version 9.4.8.0 is now available [DEVCENTER_HOST]/changelog-items/42
+        ");
+    }
+
+    #[tokio::test]
+    async fn prints_the_changelog_with_the_stdlib_version_from_github() {
+        let github = MockServer::start_async().await;
+        let properties = github
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let cli = Cli::try_parse_from([
+            "jruby_changelog",
+            "print",
+            "--version",
+            "9.4.8.0",
+            "--gh-token=test-token",
+        ])
+        .unwrap();
+        let hosts = Hosts {
+            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
+            ..Hosts::default()
+        };
+        let mut stdout = Vec::new();
+
+        call(&cli, &hosts, &mut stdout).await.unwrap();
+
+        properties.assert_calls_async(1).await;
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @r#"
+        ## JRuby version 9.4.8.0 is now available
+
+        [JRuby v9.4.8.0](/articles/ruby-support-reference#supported-jruby-versions) is now available on Heroku. To run
+        your app using this version of Ruby, add the following `ruby` directive to your Gemfile:
+
+        ```ruby
+        ruby "3.1.4", engine: "jruby", engine_version: "9.4.8.0"
+        ```
+
+        The JRuby release notes can be found on the [JRuby website](https://www.jruby.org/news).
+        "#);
     }
 }

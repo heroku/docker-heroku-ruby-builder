@@ -2,12 +2,13 @@ use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
 use shared::maybe_err::ResultVec;
-use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
-use shared::s3::s3_presence;
+use shared::ruby_lang::{RubyLangHost, known_versions};
+use shared::s3::{S3Host, s3_presence};
 use shared::{MajorMinor, RubyDownloadVersion};
 use std::collections::BTreeSet;
 use std::{error::Error, path::PathBuf};
 use tokio::task::JoinSet;
+
 #[derive(Parser, Debug)]
 #[command(about = "Check for Ruby releases missing from Heroku S3")]
 struct Args {
@@ -18,6 +19,13 @@ struct Args {
     /// Path to write JSON output file containing versions that need builds
     #[arg(long = "output", required = true)]
     output: PathBuf,
+}
+
+/// Where [`call`] sends its HTTP requests. `None` uses the production host.
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    ruby_index: RubyLangHost,
+    s3_host: S3Host,
 }
 
 fn version_gte(version: &RubyDownloadVersion, minimum: &RubyDownloadVersion) -> bool {
@@ -39,8 +47,9 @@ fn retain_releases_gte<'a>(
 
 async fn check_version_on_s3(
     version: RubyDownloadVersion,
+    host: S3Host,
 ) -> Result<(RubyDownloadVersion, Vec<String>), shared::Error> {
-    let missing = s3_presence(|target| version.tar_url(target))
+    let missing = s3_presence(|target| version.tar_url(target, &host))
         .await?
         .missing()
         .map(|target| format!("{}/{}", target.base_image, target.arch))
@@ -48,14 +57,17 @@ async fn check_version_on_s3(
     Ok((version, missing))
 }
 
-async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
+async fn call(args: Args, hosts: &Hosts) -> ResultVec<(), Box<dyn Error>> {
     print::h2("Checking for new Ruby releases");
     print::bullet(format!("Minimum version: {}", args.minimum_version));
 
     let minimum_major_minor = MajorMinor::from(&args.minimum_version);
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    print::h2(format!("Fetching releases from {}", *INDEX_URL));
-    let releases = match fetch_index().await {
+    print::h2(format!(
+        "Fetching releases from {}",
+        hosts.ruby_index.index_url()
+    ));
+    let releases = match hosts.ruby_index.fetch_index().await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
@@ -81,7 +93,7 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
 
     let mut set = JoinSet::new();
     for version in versions_to_check {
-        set.spawn(check_version_on_s3(version));
+        set.spawn(check_version_on_s3(version, hosts.s3_host.clone()));
     }
 
     let mut versions_to_build = Vec::new();
@@ -125,7 +137,7 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    let errors: Vec<_> = call(args)
+    let errors: Vec<_> = call(args, &Hosts::default())
         .await
         .into_iter()
         .filter_map(Result::err)
@@ -146,6 +158,9 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::Method::HEAD;
+    use httpmock::prelude::*;
+    use shared::build_matrix;
 
     #[test]
     fn test_version_gte() {
@@ -215,5 +230,65 @@ mod tests {
           -h, --help
                   Print help
         ");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lists_versions_missing_from_s3() {
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/ruby/index.txt");
+                then.status(200).body(indoc::indoc! {"
+                    name\turl\tsha1\tsha256\tsha512
+                    ruby-3.3.9\thttps://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.9.tar.gz\t-\t-\t-
+                    ruby-3.4.1\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz\t-\t-\t-
+                    ruby-3.4.2\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.2.tar.gz\t-\t-\t-
+                "});
+            })
+            .await;
+
+        let present = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.1.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.2.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.json");
+        let result = shared::silence_print(call(
+            Args::parse_from([
+                "ruby_release_check",
+                "--minimum-version=3.4.0",
+                "--output",
+                &output.display().to_string(),
+            ]),
+            &Hosts {
+                ruby_index: RubyLangHost::try_from(server.url("/pub/ruby/index.txt").as_str())
+                    .unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<_> = result
+            .into_iter()
+            .filter_map(Result::err)
+            .map(|error| error.to_string())
+            .collect();
+
+        assert_eq!(Vec::<String>::new(), errors);
+        index.assert_calls_async(1).await;
+        present.assert_calls_async(build_matrix().len()).await;
+        missing.assert_calls_async(build_matrix().len()).await;
+        insta::assert_snapshot!(fs_err::read_to_string(&output).unwrap(), @r#"
+        [
+          "3.4.2"
+        ]
+        "#);
     }
 }

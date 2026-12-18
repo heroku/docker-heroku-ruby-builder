@@ -6,13 +6,13 @@ use clap::builder::TypedValueParser;
 use clap::{ArgAction, Parser};
 use fs_err as fs;
 use jruby_executable::{github_releases, jruby_build_properties};
-use shared::github::{GitHubToken, GitHubTokenArg};
+use shared::github::{GitHubHost, GitHubToken, GitHubTokenArg};
 use shared::inventory::{
     RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
 };
 use shared::jruby_version::JRubyKeys;
-use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
-use shared::s3::s3_url_exists;
+use shared::ruby_lang::{RubyLangHost, known_versions};
+use shared::s3::{S3Host, s3_url_exists};
 use shared::{BuildTarget, JRubyVersion, MajorMinor, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -53,7 +53,14 @@ struct Args {
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 struct RebuildChecksums(bool);
 
-async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    ruby_index: RubyLangHost,
+    s3_host: S3Host,
+    github: GitHubHost,
+}
+
+async fn call(args: &Args, hosts: &Hosts) -> Result<(), NonEmpty<Box<dyn Error>>> {
     print::h1("Syncing inventory");
     let mut errors = Vec::new();
 
@@ -63,6 +70,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
         &args.ruby_inventory,
         &args.min_ruby_version,
         args.rebuild_checksums,
+        hosts,
     )
     .await
     {
@@ -77,6 +85,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
         &args.min_jruby_version,
         &args.github.token,
         args.rebuild_checksums,
+        hosts,
     )
     .await
     {
@@ -115,14 +124,15 @@ fn ruby_builds_to_sync(
 /// Returns the last modified time for a given version/target
 async fn ruby_last_modified(
     builds: &BTreeSet<(RubyDownloadVersion, BuildTarget)>,
+    s3_host: &S3Host,
 ) -> (
     BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>>,
     Vec<Box<dyn Error>>,
 ) {
     let mut set = JoinSet::new();
     for (version, target) in builds.iter().cloned() {
+        let url = version.tar_url(&target, s3_host);
         set.spawn(async move {
-            let url = version.tar_url(&target);
             let Some(headers) = s3_url_exists(url.clone()).await? else {
                 return Ok(None);
             };
@@ -146,16 +156,20 @@ async fn ruby_call(
     ruby_inventory: &Path,
     min_ruby: &RubyDownloadVersion,
     rebuild_checksums: RebuildChecksums,
+    hosts: &Hosts,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory: RubyInventory = read_inventory(ruby_inventory)?;
+    let mut inventory: RubyInventory = read_inventory(ruby_inventory, &hosts.s3_host)?;
 
     let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     let minimum_major_minor = MajorMinor::from(min_ruby);
-    print::bullet(format!("Fetching releases from {}", *INDEX_URL));
-    let releases = match fetch_index().await {
+    print::bullet(format!(
+        "Fetching releases from {}",
+        hosts.ruby_index.index_url()
+    ));
+    let releases = match hosts.ruby_index.fetch_index().await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
@@ -174,7 +188,8 @@ async fn ruby_call(
     ));
 
     print::bullet("Checking stale builds");
-    let (found, last_modified_errors) = ruby_last_modified(&held.keys().cloned().collect()).await;
+    let (found, last_modified_errors) =
+        ruby_last_modified(&held.keys().cloned().collect(), &hosts.s3_host).await;
     errors.extend(last_modified_errors);
     let stale: BTreeSet<(RubyDownloadVersion, BuildTarget)> = held
         .iter()
@@ -183,7 +198,10 @@ async fn ruby_call(
         .collect();
 
     for (version, target) in &stale {
-        print::sub_bullet(format!("Stale `{}`", version.tar_url(target)));
+        print::sub_bullet(format!(
+            "Stale `{}`",
+            version.tar_url(target, &hosts.s3_host)
+        ));
     }
 
     let mut builds_to_sync = ruby_builds_to_sync(
@@ -204,11 +222,14 @@ async fn ruby_call(
         let mut set = JoinSet::new();
         for (version, target) in builds_to_sync {
             let permits = Arc::clone(&permits);
+            let url = version.tar_url(&target, &hosts.s3_host);
+            let s3_host = hosts.s3_host.clone();
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
-                let url = version.tar_url(&target);
                 let download = if s3_url_exists(url.clone()).await?.is_some() {
-                    Download::Added(download_sha7_artifact(&url, &(&version).into(), target).await?)
+                    Download::Added(
+                        download_sha7_artifact(&url, &(&version).into(), target, &s3_host).await?,
+                    )
                 } else {
                     Download::NotBuilt(url)
                 };
@@ -281,6 +302,7 @@ fn jruby_builds_to_sync(
 async fn jruby_last_modified(
     builds: &BTreeSet<(JRubyVersion, BuildTarget)>,
     gh_token: &GitHubToken,
+    hosts: &Hosts,
 ) -> (
     BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>>,
     Vec<Box<dyn Error>>,
@@ -293,7 +315,7 @@ async fn jruby_last_modified(
 
     let mut set = JoinSet::new();
     for (version, targets) in builds_by_version {
-        let stdlib = match jruby_build_properties(&version, gh_token)
+        let stdlib = match jruby_build_properties(&version, gh_token, &hosts.github)
             .await
             .and_then(|props| props.ruby_stdlib_version())
         {
@@ -305,7 +327,8 @@ async fn jruby_last_modified(
         };
 
         for target in targets {
-            let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
+            let url =
+                JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url(&hosts.s3_host);
             let version = version.clone();
             set.spawn(async move {
                 let Some(headers) = s3_url_exists(url.clone()).await? else {
@@ -332,21 +355,22 @@ async fn jruby_call(
     min_jruby: &JRubyVersion,
     gh_token: &GitHubToken,
     rebuild_checksums: RebuildChecksums,
+    hosts: &Hosts,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory = read_inventory(jruby_inventory)?;
+    let mut inventory = read_inventory(jruby_inventory, &hosts.s3_host)?;
     let held: BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     print::bullet("Fetching releases");
-    let releases = github_releases::fetch_releases(gh_token)
+    let releases = github_releases::fetch_releases(gh_token, &hosts.github)
         .await
         .unwrap_drain_errs(&mut errors);
     print::bullet(format!("Found {} total releases", releases.len()));
 
     print::bullet("Checking stale builds");
     let (found, last_modified_errors) =
-        jruby_last_modified(&held.keys().cloned().collect(), gh_token).await;
+        jruby_last_modified(&held.keys().cloned().collect(), gh_token, hosts).await;
     errors.extend(last_modified_errors);
     let stale: BTreeSet<(JRubyVersion, BuildTarget)> = held
         .iter()
@@ -380,7 +404,7 @@ async fn jruby_call(
 
         let mut set = JoinSet::new();
         for (version, targets) in builds_by_version {
-            let stdlib = match jruby_build_properties(&version, gh_token)
+            let stdlib = match jruby_build_properties(&version, gh_token, &hosts.github)
                 .await
                 .and_then(|props| props.ruby_stdlib_version())
             {
@@ -393,13 +417,16 @@ async fn jruby_call(
 
             for target in targets {
                 let permits = Arc::clone(&permits);
-                let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
+                let url = JRubyKeys::new(&version, &stdlib, &target.base_image)
+                    .primary_url(&hosts.s3_host);
                 let version = version.clone();
+                let s3_host = hosts.s3_host.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;
                     let download = if s3_url_exists(url.clone()).await?.is_some() {
                         Download::Added(
-                            download_sha7_artifact(&url, &(&version).into(), target).await?,
+                            download_sha7_artifact(&url, &(&version).into(), target, &s3_host)
+                                .await?,
                         )
                     } else {
                         Download::NotBuilt(url)
@@ -444,13 +471,14 @@ async fn jruby_call(
     }
 }
 
-fn read_inventory(path: &Path) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>> {
+fn read_inventory(
+    path: &Path,
+    s3_host: &S3Host,
+) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>> {
     fs::read_to_string(path)
         .map_err(Box::<dyn Error>::from)
         .and_then(|contents| {
-            contents
-                .parse::<RubyInventory>()
-                .map_err(Box::<dyn Error>::from)
+            RubyInventory::parse(&contents, s3_host).map_err(Box::<dyn Error>::from)
         })
         .map_err(NonEmpty::new)
 }
@@ -458,7 +486,7 @@ fn read_inventory(path: &Path) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    if let Err(errors) = call(&args).await {
+    if let Err(errors) = call(&args, &Hosts::default()).await {
         print::error("❌ Command Failed ❌");
         for error in &errors {
             print::bullet(error.to_string());
@@ -471,6 +499,8 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::Method::HEAD;
+    use httpmock::prelude::*;
 
     fn ruby(s: &str) -> RubyDownloadVersion {
         RubyDownloadVersion::new(s).unwrap()
@@ -543,6 +573,293 @@ mod tests {
         assert_eq!(
             builds_to_sync,
             jruby_builds(&["9.4.6.0", "9.4.8.0", "10.0.0.0"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adds_ruby_builds_found_on_s3() {
+        let server = MockServer::start_async().await;
+        let index = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/pub/ruby/index.txt");
+                then.status(200).body(indoc::indoc! {"
+                    name\turl\tsha1\tsha256\tsha512
+                    ruby-3.3.9\thttps://cache.ruby-lang.org/pub/ruby/3.3/ruby-3.3.9.tar.gz\t-\t-\t-
+                    ruby-3.4.1\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.1.tar.gz\t-\t-\t-
+                    ruby-3.4.2\thttps://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.2.tar.gz\t-\t-\t-
+                "});
+            })
+            .await;
+
+        let present = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.1.tgz");
+                then.status(200);
+            })
+            .await;
+        let download = server
+            .mock_async(|when, then| {
+                when.method(GET).path_suffix("/ruby-3.4.1.tgz");
+                then.status(200)
+                    .header("Last-Modified", "Wed, 16 Dec 2026 12:00:00 GMT")
+                    .body("ruby-3.4.1");
+            })
+            .await;
+        let sha7 = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.1-dcb330b.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path_suffix("/ruby-3.4.2.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inventory = dir.path().join("ruby_inventory.toml");
+        fs::write(&inventory, "artifacts = []").unwrap();
+
+        let result = shared::silence_print(ruby_call(
+            &inventory,
+            &ruby("3.4.0"),
+            RebuildChecksums(false),
+            &Hosts {
+                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<String> = result
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect();
+
+        assert_eq!(Vec::<String>::new(), errors);
+        index.assert_calls_async(1).await;
+        present.assert_calls_async(build_matrix().len()).await;
+        download.assert_calls_async(build_matrix().len()).await;
+        sha7.assert_calls_async(build_matrix().len()).await;
+        missing.assert_calls_async(build_matrix().len()).await;
+        insta::assert_snapshot!(
+            fs::read_to_string(&inventory)
+                .unwrap()
+                .replace(server.base_url().as_str(), "[S3_HOST]"),
+            @r#"
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-22/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "22.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-24/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/heroku-24/arm64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/heroku-26/amd64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+
+        [[artifacts]]
+        version = "3.4.1"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/heroku-26/arm64/ruby-3.4.1-dcb330b.tgz"
+        checksum = "sha256:dcb330b7807128424097fb87446ea4500856aa135bc7c3f414ab0143b104f1f7"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+        "#
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adds_jruby_builds_found_on_s3() {
+        let server = MockServer::start_async().await;
+        let releases = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/releases")
+                    .query_param("per_page", "100");
+                then.status(200).body(
+                    r#"[
+                        {"tag_name": "9.4.6.0", "prerelease": false},
+                        {"tag_name": "9.4.8.0", "prerelease": false},
+                        {"tag_name": "10.0.0.0", "prerelease": false},
+                        {"tag_name": "10.0.1.0", "prerelease": true}
+                    ]"#,
+                );
+            })
+            .await;
+        let properties_9_4_8_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let properties_10_0_0_0 = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "10.0.0.0");
+                then.status(200).body("version.ruby=3.4.2\n");
+            })
+            .await;
+
+        let present = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-9.4.8.0.tgz");
+                then.status(200);
+            })
+            .await;
+        let download = server
+            .mock_async(|when, then| {
+                when.method(GET).path("/jruby/jruby-9.4.8.0.tgz");
+                then.status(200)
+                    .header("Last-Modified", "Wed, 16 Dec 2026 12:00:00 GMT")
+                    .body("jruby-9.4.8.0");
+            })
+            .await;
+        let sha7 = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-9.4.8.0-52b5716.tgz");
+                then.status(200);
+            })
+            .await;
+        let missing = server
+            .mock_async(|when, then| {
+                when.method(HEAD).path("/jruby/jruby-10.0.0.0.tgz");
+                then.status(404);
+            })
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inventory = dir.path().join("jruby_inventory.toml");
+        fs::write(&inventory, "artifacts = []").unwrap();
+
+        let result = shared::silence_print(jruby_call(
+            &inventory,
+            &jruby("9.4.7.0"),
+            &GitHubToken::try_from("test-token").unwrap(),
+            RebuildChecksums(false),
+            &Hosts {
+                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+            },
+        ));
+        let errors: Vec<String> = result
+            .err()
+            .into_iter()
+            .flatten()
+            .map(|error| error.to_string())
+            .collect();
+
+        assert_eq!(Vec::<String>::new(), errors);
+        releases.assert_calls_async(1).await;
+        properties_9_4_8_0.assert_calls_async(1).await;
+        properties_10_0_0_0.assert_calls_async(1).await;
+        present.assert_calls_async(build_matrix().len()).await;
+        download.assert_calls_async(build_matrix().len()).await;
+        sha7.assert_calls_async(build_matrix().len()).await;
+        missing.assert_calls_async(build_matrix().len()).await;
+        insta::assert_snapshot!(
+            fs::read_to_string(&inventory)
+                .unwrap()
+                .replace(server.base_url().as_str(), "[S3_HOST]"),
+            @r#"
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "22.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "24.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "amd64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+
+        [[artifacts]]
+        version = "9.4.8.0"
+        os = "linux"
+        arch = "arm64"
+        url = "[S3_HOST]/jruby/jruby-9.4.8.0-52b5716.tgz"
+        checksum = "sha256:52b571611dc951343f3e98e0281b52aeec3202f7bea94d8a947cdf9ca61246c4"
+
+        [artifacts.metadata]
+        timestamp = "2026-12-16T12:00:00Z"
+        distro_version = "26.04"
+        "#
         );
     }
 

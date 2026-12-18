@@ -1,7 +1,7 @@
 use bullet_stream::global::print;
 use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
-use shared::devcenter::{NewChangelogItem, Status};
+use shared::devcenter::{DevCenterHost, NewChangelogItem, Status};
 use shared::{RubyDownloadVersion, devcenter};
 use std::{error::Error, io::Write, path::PathBuf};
 
@@ -39,6 +39,11 @@ struct DevcenterArgs {
 
     #[command(flatten)]
     heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    devcenter: DevCenterHost,
 }
 
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
@@ -84,7 +89,11 @@ where
     Ok(io)
 }
 
-async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
+async fn create(
+    args: &DevcenterArgs,
+    hosts: &Hosts,
+    mut io: impl Write,
+) -> Result<(), Box<dyn Error>> {
     let ChangelogParts { title, content } = ruby_changelog_parts(&args.version);
     let outcome = devcenter::changelog_item_create(
         &args.heroku_devcenter.token,
@@ -93,12 +102,12 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             content,
             status: args.status.clone(),
         },
-        None,
+        Some(hosts.devcenter.host_url()),
     )
     .await?;
 
     // Print to GHA log
-    println!("{outcome}");
+    writeln!(io, "{outcome}")?;
     // Write to workflow summary
     if let Some(path) = args.summary_file.as_deref() {
         fs_err::OpenOptions::new()
@@ -106,21 +115,26 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             .create(true)
             .open(path)
             .and_then(|mut file| {
-                file.write_all(devcenter::changelog_summary(&outcome, None).as_bytes())
+                file.write_all(
+                    devcenter::changelog_summary(&outcome, Some(hosts.devcenter.host_url()))
+                        .as_bytes(),
+                )
             })?;
     }
     Ok(())
 }
 
+async fn call(cli: &Cli, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
+    match &cli.command {
+        Command::Print(args) => render_changelog(&args.version, io).map(|_| ()),
+        Command::Devcenter(args) => create(args, hosts, io).await,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let result = match &cli.command {
-        Command::Print(args) => render_changelog(&args.version, std::io::stdout()).map(|_| ()),
-        Command::Devcenter(args) => create(args).await,
-    };
-
-    if let Err(error) = result {
+    if let Err(error) = call(&cli, &Hosts::default(), std::io::stdout()).await {
         print::error(formatdoc! {"
             ❌ Command failed ❌
 
@@ -134,6 +148,7 @@ async fn main() {
 mod test {
     use super::*;
     use clap::CommandFactory;
+    use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
 
     fn parts(version: &str) -> ChangelogParts {
@@ -336,5 +351,117 @@ mod test {
               --devcenter-token <TOKEN>      Heroku Dev Center API token. e.g. `HEROKU_DEVCENTER_API_TOKEN=$(heroku auth:token) <command>` [env: HEROKU_DEVCENTER_API_TOKEN]
           -h, --help                         Print help
         ");
+    }
+
+    const TITLE: &str = "Ruby version 3.4.1 is now available";
+
+    async fn run_devcenter(server: &MockServer, status: &str) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let summary = dir.path().join("summary.md");
+        let cli = Cli::try_parse_from([
+            "ruby_changelog",
+            "devcenter",
+            "--version",
+            "3.4.1",
+            "--devcenter-token=test-token",
+            "--status",
+            status,
+            "--summary-file",
+            summary.to_str().unwrap(),
+        ])
+        .unwrap();
+        let hosts = Hosts {
+            devcenter: DevCenterHost::try_from(server.base_url().as_str()).unwrap(),
+        };
+        let mut stdout = Vec::new();
+
+        call(&cli, &hosts, &mut stdout).await.unwrap();
+
+        let summary = fs_err::read_to_string(&summary)
+            .unwrap()
+            .replace(&server.base_url(), "[DEVCENTER_HOST]");
+        (String::from_utf8(stdout).unwrap(), summary)
+    }
+
+    #[tokio::test]
+    async fn drafts_a_changelog_entry() {
+        let server = MockServer::start_async().await;
+        let post = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .header("authorization", "Basic OnRlc3QtdG9rZW4=")
+                    .json_body_includes(format!(r#"{{"changelog_item":{{"title":"{TITLE}"}}}}"#));
+                then.status(201).body(format!(
+                    r#"{{"id":42,"title":"{TITLE}","published_at":null}}"#
+                ));
+            })
+            .await;
+
+        let (stdout, summary) = run_devcenter(&server, "draft").await;
+
+        post.assert_calls_async(1).await;
+        insta::assert_snapshot!(stdout, @"Created changelog item id=42 (draft)");
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📝 Drafted (visible to Dev Center admins): Ruby version 3.4.1 is now available [DEVCENTER_HOST]/changelog-items/42
+        ");
+    }
+
+    #[tokio::test]
+    async fn publishes_a_changelog_entry_after_checking_for_duplicates() {
+        let server = MockServer::start_async().await;
+        let scan = server
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/api/v1/private/changelog_items")
+                    .query_param("query", TITLE);
+                then.status(200).body(r#"{"results":[],"next_page":null}"#);
+            })
+            .await;
+        let post = server
+            .mock_async(|when, then| {
+                when.method(POST)
+                    .path("/api/v1/private/changelog_items")
+                    .json_body_includes(format!(
+                        r#"{{"changelog_item":{{"title":"{TITLE}","published":"true"}}}}"#
+                    ));
+                then.status(201).body(format!(
+                    r#"{{"id":7,"title":"{TITLE}","published_at":"2026-12-18T00:00:00Z"}}"#
+                ));
+            })
+            .await;
+
+        let (stdout, summary) = run_devcenter(&server, "published").await;
+
+        scan.assert_calls_async(1).await;
+        post.assert_calls_async(1).await;
+        insta::assert_snapshot!(stdout, @"Created changelog item id=7 (published)");
+        insta::assert_snapshot!(summary, @r"
+        ### Dev Center changelog
+
+        📣 Published: Ruby version 3.4.1 is now available [DEVCENTER_HOST]/changelog-items/7
+        ");
+    }
+
+    #[tokio::test]
+    async fn prints_the_changelog() {
+        let cli = Cli::try_parse_from(["ruby_changelog", "print", "--version", "3.2.3"]).unwrap();
+        let mut stdout = Vec::new();
+
+        call(&cli, &Hosts::default(), &mut stdout).await.unwrap();
+
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @r#"
+        ## Ruby version 3.2.3 is now available
+
+        [Ruby v3.2.3](/articles/ruby-support#ruby-versions) is now available on Heroku. To run your app using this version of Ruby, add the following `ruby` directive to your Gemfile:
+
+        ```ruby
+        ruby "3.2.3"
+        ```
+
+        For more information on [Ruby 3.2.3, you can view the release announcement](https://www.ruby-lang.org/en/news/).
+        "#);
     }
 }

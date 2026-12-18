@@ -1,5 +1,5 @@
 use crate::base_image::{DistroVersion, UnknownDistroVersion};
-use crate::s3::{S3_BASE, s3_url_exists};
+use crate::s3::{S3Host, s3_url_exists};
 use crate::{
     BaseImage, BuildTarget, Error, NonEmpty, TarDownloadPath, UrlParseError, download_tar,
     parse_url,
@@ -134,6 +134,12 @@ impl TryFrom<RawArtifact> for RubyArtifact {
     type Error = ArtifactError;
 
     fn try_from(artifact: RawArtifact) -> Result<Self, Self::Error> {
+        Self::new(artifact, &S3Host::default())
+    }
+}
+
+impl RubyArtifact {
+    pub fn new(artifact: RawArtifact, s3_host: &S3Host) -> Result<Self, ArtifactError> {
         let version = artifact.version.clone();
         if artifact.os != Os::Linux {
             return Err(ArtifactError::UnsupportedOs {
@@ -166,10 +172,11 @@ impl TryFrom<RawArtifact> for RubyArtifact {
             key: key.clone(),
             source,
         })?;
-        if url.origin() != S3_BASE.origin() {
+        if url.origin() != s3_host.host_url().origin() {
             return Err(ArtifactError::UrlOutsideBucket {
                 key,
                 url: Box::new(url),
+                s3_host: Box::new(s3_host.clone()),
             });
         }
         Ok(Self {
@@ -205,8 +212,12 @@ pub enum ArtifactError {
         source: UrlParseError,
     },
 
-    #[error("{key}: url {url} is not under {}", *S3_BASE)]
-    UrlOutsideBucket { key: VersionTarget, url: Box<Url> },
+    #[error("{key}: url {url} is not under {}", .s3_host.host_url())]
+    UrlOutsideBucket {
+        key: VersionTarget,
+        url: Box<Url>,
+        s3_host: Box<S3Host>,
+    },
 }
 
 /// Represents an inventory file in memory e.g. `ruby_inventory.toml`
@@ -235,19 +246,32 @@ impl RubyInventory {
     pub fn insert(&mut self, artifact: RubyArtifact) {
         self.0.insert(artifact.key(), artifact);
     }
+
+    pub fn parse(contents: &str, s3_host: &S3Host) -> Result<Self, InventoryError> {
+        Self::from_raw(
+            contents
+                .parse::<RawInventory>()
+                .map_err(InventoryError::Parse)?,
+            s3_host,
+        )
+    }
+
+    fn from_raw(inventory: RawInventory, s3_host: &S3Host) -> Result<Self, InventoryError> {
+        Self::new(
+            inventory
+                .artifacts
+                .into_iter()
+                .map(|artifact| RubyArtifact::new(artifact, s3_host))
+                .collect::<Result<_, _>>()?,
+        )
+    }
 }
 
 impl TryFrom<RawInventory> for RubyInventory {
     type Error = InventoryError;
 
     fn try_from(inventory: RawInventory) -> Result<Self, Self::Error> {
-        Self::new(
-            inventory
-                .artifacts
-                .into_iter()
-                .map(RubyArtifact::try_from)
-                .collect::<Result<_, _>>()?,
-        )
+        Self::from_raw(inventory, &S3Host::default())
     }
 }
 
@@ -255,11 +279,7 @@ impl FromStr for RubyInventory {
     type Err = InventoryError;
 
     fn from_str(contents: &str) -> Result<Self, Self::Err> {
-        Self::try_from(
-            contents
-                .parse::<RawInventory>()
-                .map_err(InventoryError::Parse)?,
-        )
+        Self::parse(contents, &S3Host::default())
     }
 }
 
@@ -424,11 +444,12 @@ pub async fn inventory_check(
     old: &str,
     new: &str,
     allowed: AllowedChanges,
+    s3_host: &S3Host,
 ) -> Result<Option<NonEmpty<InventoryChange>>, NonEmpty<InventoryCheckError>> {
     let Some(ChangeReview {
         changes,
         mut errors,
-    }) = review_changes(old, new, allowed)?
+    }) = review_changes(old, new, allowed, s3_host)?
     else {
         return Ok(None);
     };
@@ -453,8 +474,12 @@ fn review_changes(
     old: &str,
     new: &str,
     allowed: AllowedChanges,
+    s3_host: &S3Host,
 ) -> Result<Option<ChangeReview>, NonEmpty<InventoryCheckError>> {
-    let (old, new) = match (old.parse::<RubyInventory>(), new.parse::<RubyInventory>()) {
+    let (old, new) = match (
+        RubyInventory::parse(old, s3_host),
+        RubyInventory::parse(new, s3_host),
+    ) {
         (Ok(old), Ok(new)) => (old, new),
         (Err(old), Ok(_)) => return Err(NonEmpty::new(InventoryCheckError::Old(old))),
         (Ok(_), Err(new)) => return Err(NonEmpty::new(InventoryCheckError::New(new))),
@@ -550,6 +575,7 @@ pub async fn download_artifact(
     url: &Url,
     version: &GemVersion,
     target: BuildTarget,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, DownloadArtifactError> {
     let download = download_sha256(url).await?;
     let timestamp = last_modified(url, &download.headers)?;
@@ -559,6 +585,7 @@ pub async fn download_artifact(
         target,
         &download.sha256,
         timestamp,
+        s3_host,
     )?)
 }
 
@@ -567,8 +594,9 @@ pub async fn download_sha7_artifact(
     url: &Url,
     version: &GemVersion,
     target: BuildTarget,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, DownloadArtifactError> {
-    let artifact = download_artifact(url, version, target).await?;
+    let artifact = download_artifact(url, version, target, s3_host).await?;
     let sha_url = sha_seven_tgz_url(artifact.url(), &artifact.checksum.value);
     match s3_url_exists(sha_url.clone()).await {
         Ok(Some(_)) => {}
@@ -584,10 +612,13 @@ pub async fn download_sha7_artifact(
             });
         }
     }
-    Ok(RubyArtifact::try_from(RawArtifact {
-        url: sha_url.to_string(),
-        ..artifact.into()
-    })?)
+    Ok(RubyArtifact::new(
+        RawArtifact {
+            url: sha_url.to_string(),
+            ..artifact.into()
+        },
+        s3_host,
+    )?)
 }
 
 pub fn last_modified(
@@ -632,20 +663,24 @@ fn build_artifact(
     target: BuildTarget,
     sha256: &Output<Sha256>,
     timestamp: DateTime<Utc>,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, ArtifactError> {
-    RubyArtifact::try_from(RawArtifact {
-        version: version.clone(),
-        os: Os::Linux,
-        arch: target.arch,
-        url: url.to_string(),
-        checksum: format!("sha256:{}", hex::encode(sha256))
-            .parse()
-            .expect("a hex encoded sha256 is a valid checksum"),
-        metadata: ArtifactMetadata {
-            timestamp,
-            distro_version: target.base_image.distro_version(),
+    RubyArtifact::new(
+        RawArtifact {
+            version: version.clone(),
+            os: Os::Linux,
+            arch: target.arch,
+            url: url.to_string(),
+            checksum: format!("sha256:{}", hex::encode(sha256))
+                .parse()
+                .expect("a hex encoded sha256 is a valid checksum"),
+            metadata: ArtifactMetadata {
+                timestamp,
+                distro_version: target.base_image.distro_version(),
+            },
         },
-    })
+        s3_host,
+    )
 }
 
 struct ChecksumDownload {
@@ -717,6 +752,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::s3::S3_BASE;
     use sha2::Digest;
 
     fn artifact(version: &str, base_image: &str, arch: Arch) -> RawArtifact {
@@ -861,6 +897,19 @@ mod test {
     }
 
     #[test]
+    fn accepts_url_under_the_given_bucket() {
+        let s3_host = S3Host::try_from("http://127.0.0.1:1234").unwrap();
+        let mut local = artifact("3.4.0", "heroku-24", Arch::Amd64);
+        local.url = "http://127.0.0.1:1234/heroku-24/amd64/ruby-3.4.0.tgz".to_owned();
+
+        assert!(RubyArtifact::try_from(local.clone()).is_err());
+        assert_eq!(
+            RubyArtifact::new(local, &s3_host).unwrap().url().as_str(),
+            "http://127.0.0.1:1234/heroku-24/amd64/ruby-3.4.0.tgz"
+        );
+    }
+
+    #[test]
     fn rejects_url_that_does_not_parse() {
         let mut broken = artifact("3.4.0", "heroku-24", Arch::Amd64);
         broken.url = "not a url".to_owned();
@@ -939,9 +988,14 @@ mod test {
     #[tokio::test]
     async fn check_with_no_changes_downloads_nothing() {
         let contents = inventory(vec![artifact("3.4.0", "heroku-24", Arch::Amd64)]).to_string();
-        let changes = inventory_check(&contents, &contents, AllowedChanges::AddOrChange)
-            .await
-            .unwrap();
+        let changes = inventory_check(
+            &contents,
+            &contents,
+            AllowedChanges::AddOrChange,
+            &S3Host::default(),
+        )
+        .await
+        .unwrap();
         assert!(changes.is_none());
     }
 
@@ -962,7 +1016,7 @@ mod test {
             .unwrap()
             .to_string();
         let new = inventory(vec![rebuilt, artifact("3.4.1", "heroku-24", Arch::Amd64)]).to_string();
-        let review = review_changes(&old, &new, AllowedChanges::AddOrChange)
+        let review = review_changes(&old, &new, AllowedChanges::AddOrChange, &S3Host::default())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1001,7 +1055,7 @@ mod test {
         ])
         .to_string();
         let new = inventory(vec![artifact("3.4.0", "heroku-24", Arch::Amd64)]).to_string();
-        let review = review_changes(&old, &new, AllowedChanges::Any)
+        let review = review_changes(&old, &new, AllowedChanges::Any, &S3Host::default())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1014,16 +1068,22 @@ mod test {
 
     #[tokio::test]
     async fn check_names_which_inventory_failed_to_parse() {
-        let errors = inventory_check("", "artifacts = []\n", AllowedChanges::AddOrChange)
-            .await
-            .unwrap_err();
+        let errors = inventory_check(
+            "",
+            "artifacts = []\n",
+            AllowedChanges::AddOrChange,
+            &S3Host::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(errors.len(), 1);
         assert!(matches!(errors.first(), InventoryCheckError::Old(_)));
     }
 
     #[test]
     fn review_reports_both_inventories_when_neither_parses() {
-        let errors = review_changes("", "", AllowedChanges::AddOrChange).unwrap_err();
+        let errors =
+            review_changes("", "", AllowedChanges::AddOrChange, &S3Host::default()).unwrap_err();
         assert_eq!(errors.len(), 2);
         assert!(matches!(errors[0], InventoryCheckError::Old(_)));
         assert!(matches!(errors[1], InventoryCheckError::New(_)));
@@ -1089,8 +1149,15 @@ mod test {
         let sha256 = Sha256::digest(b"ruby");
         let timestamp = "2026-04-22T16:44:16Z".parse().unwrap();
 
-        let artifact =
-            build_artifact(&url, &"3.4.0".parse().unwrap(), target, &sha256, timestamp).unwrap();
+        let artifact = build_artifact(
+            &url,
+            &"3.4.0".parse().unwrap(),
+            target,
+            &sha256,
+            timestamp,
+            &S3Host::default(),
+        )
+        .unwrap();
 
         assert_eq!(artifact.key().to_string(), "3.4.0 on heroku-24 (arm64)");
         assert_eq!(artifact.url(), &url);
@@ -1131,6 +1198,7 @@ mod test {
             target,
             &Sha256::digest(b"ruby"),
             Utc::now(),
+            &S3Host::default(),
         )
         .unwrap_err();
 

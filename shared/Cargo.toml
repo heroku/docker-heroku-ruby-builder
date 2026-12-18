@@ -4,6 +4,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bullet_stream = { workspace = true }
 clap = { workspace = true }
 flate2 = { workspace = true }
 fs-err = { workspace = true }

@@ -4,10 +4,10 @@ use fs_err::{self as fs, PathExt};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use shared::JRubyVersion;
-use shared::github::GitHubTokenArg;
+use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::inventory::checksum_from_path;
 use shared::jruby_version::JRubyKeys;
-use shared::s3::s3_url_exists;
+use shared::s3::{S3Host, s3_url_exists};
 use shared::{
     BaseImage, BuildStatus, TarDownloadPath, download_tar, tar_dir_to_file, untar_to_dir,
     write_job_metadata,
@@ -67,9 +67,10 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
     fs::create_dir_all(volume_cache_dir)?;
     fs::create_dir_all(volume_output_dir)?;
 
-    let ruby_stdlib_version = jruby_build_properties(version, &github.token)
-        .await?
-        .ruby_stdlib_version()?;
+    let ruby_stdlib_version =
+        jruby_build_properties(version, &github.token, &GitHubHost::default())
+            .await?
+            .ruby_stdlib_version()?;
 
     let keys = JRubyKeys::new(version, &ruby_stdlib_version, base_image);
     let primary = volume_output_dir.join(keys.primary_path());
@@ -88,7 +89,7 @@ async fn call(args: &Args) -> Result<BuildStatus, Box<dyn Error>> {
                 .relative_paths()
                 .iter()
                 .map(|relative| volume_output_dir.join(relative))
-                .zip(keys.urls())
+                .zip(keys.urls(&S3Host::default()))
             {
                 if path.fs_err_try_exists()? {
                     print::sub_bullet(format!("Output already exists locally: {}", path.display()));

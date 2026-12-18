@@ -137,6 +137,41 @@ pub static INDEX_URL: LazyLock<Url> = LazyLock::new(|| {
 
 const HEADER: [&str; 2] = ["name", "url"];
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct RubyLangHost(Url);
+
+impl TryFrom<&str> for RubyLangHost {
+    type Error = UrlParseError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(Self(parse_url(value)?))
+    }
+}
+
+impl RubyLangHost {
+    pub fn new(host: Url) -> Self {
+        Self(host)
+    }
+
+    pub fn index_url(&self) -> Url {
+        let mut url = self.0.clone();
+        url.set_path(INDEX_URL.path());
+        url
+    }
+
+    pub async fn fetch_index(&self) -> Result<RawIndex, Error> {
+        fetch_index(Some(&self.index_url())).await
+    }
+}
+
+impl Default for RubyLangHost {
+    fn default() -> Self {
+        let url = parse_url("https://cache.ruby-lang.org")
+            .expect("internal literal should be a valid URL");
+        Self(url)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
     #[error("expected index header to start with `name` and `url` columns but it was `{0}`")]
@@ -197,12 +232,13 @@ impl Display for RawRow {
     }
 }
 
-/// Fetches the body of [`INDEX_URL`].
+/// Fetches the body of [`INDEX_URL`], or of the index at `host`.
 ///
 /// # Errors
 ///
 /// Returns [`Error::FailedRequest`] when the request still fails after retries.
-pub async fn fetch_index() -> Result<RawIndex, Error> {
+pub async fn fetch_index(host: Option<&Url>) -> Result<RawIndex, Error> {
+    let url = host.unwrap_or(&INDEX_URL);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("heroku-ruby-builder")
@@ -211,7 +247,7 @@ pub async fn fetch_index() -> Result<RawIndex, Error> {
 
     with_retries(|| async {
         client
-            .get(INDEX_URL.clone())
+            .get(url.clone())
             .send()
             .await?
             .error_for_status()?
