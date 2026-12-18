@@ -412,4 +412,46 @@ mod test {
         📝 Drafted (visible to Dev Center admins): JRuby version 9.4.8.0 is now available [DEVCENTER_HOST]/changelog-items/42
         ");
     }
+
+    #[tokio::test]
+    async fn prints_the_changelog_with_the_stdlib_version_from_github() {
+        let github = MockServer::start_async().await;
+        let properties = github
+            .mock_async(|when, then| {
+                when.method(GET)
+                    .path("/repos/jruby/jruby/contents/default.build.properties")
+                    .query_param("ref", "9.4.8.0");
+                then.status(200).body("version.ruby=3.1.4\n");
+            })
+            .await;
+        let cli = Cli::try_parse_from([
+            "jruby_changelog",
+            "print",
+            "--version",
+            "9.4.8.0",
+            "--gh-token=test-token",
+        ])
+        .unwrap();
+        let hosts = Hosts {
+            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
+            ..Hosts::default()
+        };
+        let mut stdout = Vec::new();
+
+        call(&cli, &hosts, &mut stdout).await.unwrap();
+
+        properties.assert_calls_async(1).await;
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @r#"
+        ## JRuby version 9.4.8.0 is now available
+
+        [JRuby v9.4.8.0](/articles/ruby-support-reference#supported-jruby-versions) is now available on Heroku. To run
+        your app using this version of Ruby, add the following `ruby` directive to your Gemfile:
+
+        ```ruby
+        ruby "3.1.4", engine: "jruby", engine_version: "9.4.8.0"
+        ```
+
+        The JRuby release notes can be found on the [JRuby website](https://www.jruby.org/news).
+        "#);
+    }
 }
