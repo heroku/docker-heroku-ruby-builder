@@ -324,7 +324,8 @@ async fn jruby_last_modified(
         };
 
         for target in targets {
-            let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
+            let url = JRubyKeys::new(&version, &stdlib, &target.base_image)
+                .primary_url(&S3Host::default());
             let version = version.clone();
             set.spawn(async move {
                 let Some(headers) = s3_url_exists(url.clone()).await? else {
@@ -412,7 +413,8 @@ async fn jruby_call(
 
             for target in targets {
                 let permits = Arc::clone(&permits);
-                let url = JRubyKeys::new(&version, &stdlib, &target.base_image).primary_url();
+                let url = JRubyKeys::new(&version, &stdlib, &target.base_image)
+                    .primary_url(&S3Host::default());
                 let version = version.clone();
                 set.spawn(async move {
                     let _permit = permits.acquire_owned().await?;

@@ -4,7 +4,7 @@
 //! - [`JRubyKeys`] S3 keys for a given JRuby binary
 
 use crate::inventory::sha_seven;
-use crate::s3::S3_BASE;
+use crate::s3::{S3_BASE, S3Host, s3_url};
 use crate::{
     ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, WinnowParseError,
     parse_url,
@@ -52,10 +52,8 @@ impl JRubyKeys {
         self.0.first()
     }
 
-    pub fn primary_url(&self) -> Url {
-        S3_BASE
-            .join(self.0.first().to_str().expect("all S3 keys are UTF-8"))
-            .expect("S3_BASE is a valid URL and input paths are relative")
+    pub fn primary_url(&self, host: &S3Host) -> Url {
+        s3_url(self.primary_path(), Some(host.host_url()))
     }
 
     pub fn sha_seven_path(&self, sha256: &Output<Sha256>) -> PathBuf {
@@ -263,8 +261,13 @@ mod tests {
             .map(|string| crate::parse_url(string).unwrap())
         );
         assert_eq!(
-            keys.primary_url().as_str(),
+            keys.primary_url(&S3Host::default()).as_str(),
             "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz"
+        );
+        assert_eq!(
+            keys.primary_url(&S3Host::try_from("http://127.0.0.1:1234").unwrap())
+                .as_str(),
+            "http://127.0.0.1:1234/jruby/jruby-9.4.7.0.tgz"
         );
     }
 
