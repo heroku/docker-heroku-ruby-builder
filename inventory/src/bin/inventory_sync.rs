@@ -12,7 +12,7 @@ use shared::inventory::{
 };
 use shared::jruby_version::JRubyKeys;
 use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
-use shared::s3::s3_url_exists;
+use shared::s3::{S3Host, s3_url_exists};
 use shared::{BuildTarget, JRubyVersion, MajorMinor, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -208,7 +208,15 @@ async fn ruby_call(
                 let _permit = permits.acquire_owned().await?;
                 let url = version.tar_url(&target, None);
                 let download = if s3_url_exists(url.clone()).await?.is_some() {
-                    Download::Added(download_sha7_artifact(&url, &(&version).into(), target).await?)
+                    Download::Added(
+                        download_sha7_artifact(
+                            &url,
+                            &(&version).into(),
+                            target,
+                            &S3Host::default(),
+                        )
+                        .await?,
+                    )
                 } else {
                     Download::NotBuilt(url)
                 };
@@ -399,7 +407,13 @@ async fn jruby_call(
                     let _permit = permits.acquire_owned().await?;
                     let download = if s3_url_exists(url.clone()).await?.is_some() {
                         Download::Added(
-                            download_sha7_artifact(&url, &(&version).into(), target).await?,
+                            download_sha7_artifact(
+                                &url,
+                                &(&version).into(),
+                                target,
+                                &S3Host::default(),
+                            )
+                            .await?,
                         )
                     } else {
                         Download::NotBuilt(url)
