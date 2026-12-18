@@ -12,7 +12,7 @@ use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
 use shared::github::{GitHubHost, GitHubToken, GitHubTokenArg};
 use shared::jruby_version::JRubyKeys;
-use shared::s3::s3_head_urls;
+use shared::s3::{S3Host, s3_head_urls};
 use shared::{BaseImage, JRubyVersion};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{error::Error, path::PathBuf};
@@ -135,7 +135,7 @@ async fn call(args: Args) -> Result<(), Vec<Box<dyn Error>>> {
         .flat_map(|(version, stdlib)| {
             BaseImage::all().into_iter().flat_map(move |base_image| {
                 JRubyKeys::new(version, stdlib, &base_image)
-                    .urls()
+                    .urls(&S3Host::default())
                     .into_iter()
                     .map(move |url| (url, version.clone()))
             })

@@ -4,7 +4,7 @@
 //! - [`JRubyKeys`] S3 keys for a given JRuby binary
 
 use crate::inventory::sha_seven;
-use crate::s3::{S3_BASE, S3Host, s3_url};
+use crate::s3::{S3Host, s3_url};
 use crate::{
     ALL_ARCHITECTURES, BaseImage, MajorMinor, NonEmpty, RubyDownloadVersion, WinnowParseError,
     parse_url,
@@ -74,15 +74,10 @@ impl JRubyKeys {
         &self.0
     }
 
-    pub fn urls(&self) -> Vec<Url> {
+    pub fn urls(&self, host: &S3Host) -> Vec<Url> {
         self.0
             .iter()
-            .map(|path| path.to_str().expect("all S3 keys are UTF-8"))
-            .map(|path| {
-                S3_BASE
-                    .join(path)
-                    .expect("S3_BASE is a valid URL and input paths are relative")
-            })
+            .map(|path| s3_url(path, Some(host.host_url())))
             .collect()
     }
 }
@@ -251,12 +246,22 @@ mod tests {
         );
 
         assert_eq!(
-            keys.urls(),
+            keys.urls(&S3Host::default()),
             &[
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
                 "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
+            ]
+            .map(|string| crate::parse_url(string).unwrap())
+        );
+        assert_eq!(
+            keys.urls(&S3Host::try_from("http://127.0.0.1:1234").unwrap()),
+            &[
+                "http://127.0.0.1:1234/jruby/jruby-9.4.7.0.tgz",
+                "http://127.0.0.1:1234/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "http://127.0.0.1:1234/heroku-26/amd64/ruby-4.0.10-jruby-9.4.7.0.tgz",
+                "http://127.0.0.1:1234/heroku-26/arm64/ruby-4.0.10-jruby-9.4.7.0.tgz"
             ]
             .map(|string| crate::parse_url(string).unwrap())
         );
