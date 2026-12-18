@@ -93,15 +93,19 @@ where
     Ok(io)
 }
 
-async fn render(args: &PrintArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
+async fn render(args: &PrintArgs, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
     let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
         .await?
         .ruby_stdlib_version()?;
-    render_jruby_changelog(&args.version, &stdlib_version, std::io::stdout())?;
+    render_jruby_changelog(&args.version, &stdlib_version, io)?;
     Ok(())
 }
 
-async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
+async fn create(
+    args: &DevcenterArgs,
+    hosts: &Hosts,
+    mut io: impl Write,
+) -> Result<(), Box<dyn Error>> {
     let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
         .await?
         .ruby_stdlib_version()?;
@@ -119,7 +123,7 @@ async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error
     .await?;
 
     // Print to GHA log
-    println!("{outcome}");
+    writeln!(io, "{outcome}")?;
     // Write to workflow summary
     if let Some(path) = args.summary_file.as_deref() {
         fs_err::OpenOptions::new()
@@ -136,15 +140,17 @@ async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error
     Ok(())
 }
 
+async fn call(cli: &Cli, hosts: &Hosts, io: impl Write) -> Result<(), Box<dyn Error>> {
+    match &cli.command {
+        Command::Print(args) => render(args, hosts, io).await,
+        Command::Devcenter(args) => create(args, hosts, io).await,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    let result = match &cli.command {
-        Command::Print(args) => render(args, &Hosts::default()).await,
-        Command::Devcenter(args) => create(args, &Hosts::default()).await,
-    };
-
-    if let Err(error) = result {
+    if let Err(error) = call(&cli, &Hosts::default(), std::io::stdout()).await {
         print::error(formatdoc! {"
             ❌ Command failed ❌
 
@@ -386,18 +392,17 @@ mod test {
             summary.to_str().unwrap(),
         ])
         .unwrap();
-        let Command::Devcenter(args) = cli.command else {
-            panic!("expected the devcenter subcommand");
-        };
         let hosts = Hosts {
             github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
             devcenter: DevCenterHost::try_from(devcenter.base_url().as_str()).unwrap(),
         };
+        let mut stdout = Vec::new();
 
-        create(&args, &hosts).await.unwrap();
+        call(&cli, &hosts, &mut stdout).await.unwrap();
 
         properties.assert_calls_async(1).await;
         post.assert_calls_async(1).await;
+        insta::assert_snapshot!(String::from_utf8(stdout).unwrap(), @"Created changelog item id=42 (draft)");
         let summary = fs_err::read_to_string(&summary)
             .unwrap()
             .replace(&devcenter.base_url(), "[DEVCENTER_HOST]");
