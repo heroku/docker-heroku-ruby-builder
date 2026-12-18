@@ -3,7 +3,7 @@ use clap::{Args, Parser, Subcommand};
 use indoc::formatdoc;
 use jruby_executable::jruby_build_properties;
 use shared::RubyDownloadVersion;
-use shared::devcenter::{NewChangelogItem, Status};
+use shared::devcenter::{DevCenterHost, NewChangelogItem, Status};
 use shared::github::{GitHubHost, GitHubTokenArg};
 use shared::{JRubyVersion, devcenter};
 use std::{error::Error, io::Write, path::PathBuf};
@@ -48,6 +48,12 @@ struct DevcenterArgs {
     heroku_devcenter: devcenter::HerokuDevcenterTokenArg,
 }
 
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    github: GitHubHost,
+    devcenter: DevCenterHost,
+}
+
 /// The `title` and `content` of a changelog entry, kept separate so the Dev
 /// Center API receives them in distinct fields.
 struct ChangelogParts {
@@ -87,20 +93,18 @@ where
     Ok(io)
 }
 
-async fn render(args: &PrintArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version =
-        jruby_build_properties(&args.version, &args.github.token, &GitHubHost::default())
-            .await?
-            .ruby_stdlib_version()?;
+async fn render(args: &PrintArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
+    let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
+        .await?
+        .ruby_stdlib_version()?;
     render_jruby_changelog(&args.version, &stdlib_version, std::io::stdout())?;
     Ok(())
 }
 
-async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
-    let stdlib_version =
-        jruby_build_properties(&args.version, &args.github.token, &GitHubHost::default())
-            .await?
-            .ruby_stdlib_version()?;
+async fn create(args: &DevcenterArgs, hosts: &Hosts) -> Result<(), Box<dyn Error>> {
+    let stdlib_version = jruby_build_properties(&args.version, &args.github.token, &hosts.github)
+        .await?
+        .ruby_stdlib_version()?;
 
     let ChangelogParts { title, content } = jruby_changelog_parts(&args.version, &stdlib_version);
     let outcome = devcenter::changelog_item_create(
@@ -110,7 +114,7 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             content,
             status: args.status.clone(),
         },
-        None,
+        Some(hosts.devcenter.host_url()),
     )
     .await?;
 
@@ -123,7 +127,10 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
             .create(true)
             .open(path)
             .and_then(|mut file| {
-                file.write_all(devcenter::changelog_summary(&outcome, None).as_bytes())
+                file.write_all(
+                    devcenter::changelog_summary(&outcome, Some(hosts.devcenter.host_url()))
+                        .as_bytes(),
+                )
             })?;
     }
     Ok(())
@@ -133,8 +140,8 @@ async fn create(args: &DevcenterArgs) -> Result<(), Box<dyn Error>> {
 async fn main() {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Print(args) => render(args).await,
-        Command::Devcenter(args) => create(args).await,
+        Command::Print(args) => render(args, &Hosts::default()).await,
+        Command::Devcenter(args) => create(args, &Hosts::default()).await,
     };
 
     if let Err(error) = result {
