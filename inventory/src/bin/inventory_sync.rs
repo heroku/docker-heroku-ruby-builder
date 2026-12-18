@@ -11,7 +11,7 @@ use shared::inventory::{
     RubyArtifact, RubyInventory, download_sha7_artifact, last_modified, version_target,
 };
 use shared::jruby_version::JRubyKeys;
-use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
+use shared::ruby_lang::{RubyLangHost, known_versions};
 use shared::s3::{S3Host, s3_url_exists};
 use shared::{BuildTarget, JRubyVersion, MajorMinor, NonEmpty, RubyDownloadVersion, build_matrix};
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +53,13 @@ struct Args {
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 struct RebuildChecksums(bool);
 
-async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
+#[derive(Debug, Clone, Default)]
+struct Hosts {
+    ruby_index: RubyLangHost,
+    s3_host: S3Host,
+}
+
+async fn call(args: &Args, hosts: &Hosts) -> Result<(), NonEmpty<Box<dyn Error>>> {
     print::h1("Syncing inventory");
     let mut errors = Vec::new();
 
@@ -63,6 +69,7 @@ async fn call(args: &Args) -> Result<(), NonEmpty<Box<dyn Error>>> {
         &args.ruby_inventory,
         &args.min_ruby_version,
         args.rebuild_checksums,
+        hosts,
     )
     .await
     {
@@ -115,14 +122,15 @@ fn ruby_builds_to_sync(
 /// Returns the last modified time for a given version/target
 async fn ruby_last_modified(
     builds: &BTreeSet<(RubyDownloadVersion, BuildTarget)>,
+    s3_host: &S3Host,
 ) -> (
     BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>>,
     Vec<Box<dyn Error>>,
 ) {
     let mut set = JoinSet::new();
     for (version, target) in builds.iter().cloned() {
+        let url = version.tar_url(&target, Some(s3_host.host_url()));
         set.spawn(async move {
-            let url = version.tar_url(&target, None);
             let Some(headers) = s3_url_exists(url.clone()).await? else {
                 return Ok(None);
             };
@@ -146,16 +154,20 @@ async fn ruby_call(
     ruby_inventory: &Path,
     min_ruby: &RubyDownloadVersion,
     rebuild_checksums: RebuildChecksums,
+    hosts: &Hosts,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory: RubyInventory = read_inventory(ruby_inventory)?;
+    let mut inventory: RubyInventory = read_inventory(ruby_inventory, &hosts.s3_host)?;
 
     let held: BTreeMap<(RubyDownloadVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
     let minimum_major_minor = MajorMinor::from(min_ruby);
-    print::bullet(format!("Fetching releases from {}", *INDEX_URL));
-    let releases = match fetch_index(None).await {
+    print::bullet(format!(
+        "Fetching releases from {}",
+        hosts.ruby_index.index_url()
+    ));
+    let releases = match hosts.ruby_index.fetch_index().await {
         Ok(body) => {
             let (releases, e) = known_versions(&body, &minimum_major_minor);
             errors.extend(e.into_iter().map(Box::<dyn Error>::from));
@@ -174,7 +186,8 @@ async fn ruby_call(
     ));
 
     print::bullet("Checking stale builds");
-    let (found, last_modified_errors) = ruby_last_modified(&held.keys().cloned().collect()).await;
+    let (found, last_modified_errors) =
+        ruby_last_modified(&held.keys().cloned().collect(), &hosts.s3_host).await;
     errors.extend(last_modified_errors);
     let stale: BTreeSet<(RubyDownloadVersion, BuildTarget)> = held
         .iter()
@@ -183,7 +196,10 @@ async fn ruby_call(
         .collect();
 
     for (version, target) in &stale {
-        print::sub_bullet(format!("Stale `{}`", version.tar_url(target, None)));
+        print::sub_bullet(format!(
+            "Stale `{}`",
+            version.tar_url(target, Some(hosts.s3_host.host_url()))
+        ));
     }
 
     let mut builds_to_sync = ruby_builds_to_sync(
@@ -204,18 +220,13 @@ async fn ruby_call(
         let mut set = JoinSet::new();
         for (version, target) in builds_to_sync {
             let permits = Arc::clone(&permits);
+            let url = version.tar_url(&target, Some(hosts.s3_host.host_url()));
+            let s3_host = hosts.s3_host.clone();
             set.spawn(async move {
                 let _permit = permits.acquire_owned().await?;
-                let url = version.tar_url(&target, None);
                 let download = if s3_url_exists(url.clone()).await?.is_some() {
                     Download::Added(
-                        download_sha7_artifact(
-                            &url,
-                            &(&version).into(),
-                            target,
-                            &S3Host::default(),
-                        )
-                        .await?,
+                        download_sha7_artifact(&url, &(&version).into(), target, &s3_host).await?,
                     )
                 } else {
                     Download::NotBuilt(url)
@@ -342,7 +353,7 @@ async fn jruby_call(
     rebuild_checksums: RebuildChecksums,
 ) -> Result<(), NonEmpty<Box<dyn Error>>> {
     let mut errors: Vec<Box<dyn Error>> = Vec::new();
-    let mut inventory = read_inventory(jruby_inventory)?;
+    let mut inventory = read_inventory(jruby_inventory, &S3Host::default())?;
     let held: BTreeMap<(JRubyVersion, BuildTarget), DateTime<Utc>> =
         version_target(&inventory).map_err(|errors| errors.map(Box::<dyn Error>::from))?;
 
@@ -458,13 +469,14 @@ async fn jruby_call(
     }
 }
 
-fn read_inventory(path: &Path) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>> {
+fn read_inventory(
+    path: &Path,
+    s3_host: &S3Host,
+) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>> {
     fs::read_to_string(path)
         .map_err(Box::<dyn Error>::from)
         .and_then(|contents| {
-            contents
-                .parse::<RubyInventory>()
-                .map_err(Box::<dyn Error>::from)
+            RubyInventory::parse(&contents, s3_host).map_err(Box::<dyn Error>::from)
         })
         .map_err(NonEmpty::new)
 }
@@ -472,7 +484,7 @@ fn read_inventory(path: &Path) -> Result<RubyInventory, NonEmpty<Box<dyn Error>>
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
-    if let Err(errors) = call(&args).await {
+    if let Err(errors) = call(&args, &Hosts::default()).await {
         print::error("❌ Command Failed ❌");
         for error in &errors {
             print::bullet(error.to_string());
