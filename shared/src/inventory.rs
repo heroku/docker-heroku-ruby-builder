@@ -570,6 +570,7 @@ pub async fn download_artifact(
     url: &Url,
     version: &GemVersion,
     target: BuildTarget,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, DownloadArtifactError> {
     let download = download_sha256(url).await?;
     let timestamp = last_modified(url, &download.headers)?;
@@ -579,6 +580,7 @@ pub async fn download_artifact(
         target,
         &download.sha256,
         timestamp,
+        s3_host,
     )?)
 }
 
@@ -587,8 +589,9 @@ pub async fn download_sha7_artifact(
     url: &Url,
     version: &GemVersion,
     target: BuildTarget,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, DownloadArtifactError> {
-    let artifact = download_artifact(url, version, target).await?;
+    let artifact = download_artifact(url, version, target, s3_host).await?;
     let sha_url = sha_seven_tgz_url(artifact.url(), &artifact.checksum.value);
     match s3_url_exists(sha_url.clone()).await {
         Ok(Some(_)) => {}
@@ -604,10 +607,13 @@ pub async fn download_sha7_artifact(
             });
         }
     }
-    Ok(RubyArtifact::try_from(RawArtifact {
-        url: sha_url.to_string(),
-        ..artifact.into()
-    })?)
+    Ok(RubyArtifact::new(
+        RawArtifact {
+            url: sha_url.to_string(),
+            ..artifact.into()
+        },
+        s3_host,
+    )?)
 }
 
 pub fn last_modified(
@@ -652,20 +658,24 @@ fn build_artifact(
     target: BuildTarget,
     sha256: &Output<Sha256>,
     timestamp: DateTime<Utc>,
+    s3_host: &S3Host,
 ) -> Result<RubyArtifact, ArtifactError> {
-    RubyArtifact::try_from(RawArtifact {
-        version: version.clone(),
-        os: Os::Linux,
-        arch: target.arch,
-        url: url.to_string(),
-        checksum: format!("sha256:{}", hex::encode(sha256))
-            .parse()
-            .expect("a hex encoded sha256 is a valid checksum"),
-        metadata: ArtifactMetadata {
-            timestamp,
-            distro_version: target.base_image.distro_version(),
+    RubyArtifact::new(
+        RawArtifact {
+            version: version.clone(),
+            os: Os::Linux,
+            arch: target.arch,
+            url: url.to_string(),
+            checksum: format!("sha256:{}", hex::encode(sha256))
+                .parse()
+                .expect("a hex encoded sha256 is a valid checksum"),
+            metadata: ArtifactMetadata {
+                timestamp,
+                distro_version: target.base_image.distro_version(),
+            },
         },
-    })
+        s3_host,
+    )
 }
 
 struct ChecksumDownload {
@@ -1123,8 +1133,15 @@ mod test {
         let sha256 = Sha256::digest(b"ruby");
         let timestamp = "2026-04-22T16:44:16Z".parse().unwrap();
 
-        let artifact =
-            build_artifact(&url, &"3.4.0".parse().unwrap(), target, &sha256, timestamp).unwrap();
+        let artifact = build_artifact(
+            &url,
+            &"3.4.0".parse().unwrap(),
+            target,
+            &sha256,
+            timestamp,
+            &S3Host::default(),
+        )
+        .unwrap();
 
         assert_eq!(artifact.key().to_string(), "3.4.0 on heroku-24 (arm64)");
         assert_eq!(artifact.url(), &url);
@@ -1165,6 +1182,7 @@ mod test {
             target,
             &Sha256::digest(b"ruby"),
             Utc::now(),
+            &S3Host::default(),
         )
         .unwrap_err();
 
