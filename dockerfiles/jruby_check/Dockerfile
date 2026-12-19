@@ -1,4 +1,4 @@
-ARG STACK_VERSION="24"
+ARG STACK_VERSION="26"
 FROM heroku/heroku:${STACK_VERSION}-build
 
 # Only apt needs root: installing system packages writes to root-owned paths
