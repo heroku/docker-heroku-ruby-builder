@@ -192,7 +192,7 @@ jobs:
           METAFILE=$(mktemp)
           cargo run --locked --bin ruby_build -- \
             --version 3.2.3 \
-            --base-image heroku-24 \
+            --base-image heroku-26 \
             --arch amd64 \
             --on-conflict skip \
             --artifact-dir ./output \
@@ -206,11 +206,11 @@ jobs:
           set -euo pipefail
           LOGFILE=$(mktemp)
           METAFILE=$(mktemp)
-          mkdir -p ./output/heroku-24/amd64
-          touch ./output/heroku-24/amd64/ruby-1.9.9.tgz
+          mkdir -p ./output/heroku-26/amd64
+          touch ./output/heroku-26/amd64/ruby-1.9.9.tgz
           cargo run --locked --bin ruby_build -- \
             --version 1.9.9 \
-            --base-image heroku-24 \
+            --base-image heroku-26 \
             --arch amd64 \
             --on-conflict skip \
             --artifact-dir ./output \
