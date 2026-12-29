@@ -4,6 +4,7 @@ use crate::{UrlParseError, parse_url, with_retries};
 use reqwest::Url;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, LINK, ToStrError};
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 use winnow::{
     Parser, Result,
@@ -75,15 +76,15 @@ pub struct GitHubTokenArg {
 }
 
 fn parse_cli_token(value: &str) -> std::result::Result<GitHubToken, String> {
-    GitHubToken::try_from(value).map_err(|error| {
+    value.parse::<GitHubToken>().map_err(|error| {
         format!("{error}. Suggestion: generate one locally with: `GITHUB_TOKEN=$(gh auth token) <command>`")
     })
 }
 
-impl TryFrom<&str> for GitHubToken {
-    type Error = TokenError;
+impl FromStr for GitHubToken {
+    type Err = TokenError;
 
-    fn try_from(value: &str) -> std::prelude::v1::Result<Self, Self::Error> {
+    fn from_str(value: &str) -> std::prelude::v1::Result<Self, Self::Err> {
         let token = value.trim();
         if token.is_empty() {
             Err(TokenError::CannotBeEmpty)
@@ -123,7 +124,7 @@ impl fmt::Debug for GitHubToken {
 ///
 /// # async fn run() -> Result<(), reqwest::Error> {
 /// let url = shared::parse_url("https://api.github.com/repos/jruby/jruby/releases").unwrap();
-/// let token = GitHubToken::try_from("gh_token").unwrap();
+/// let token = "gh_token".parse::<GitHubToken>().unwrap();
 /// let response = github::get_json_with_retry(&url, &token).await?;
 /// # let _ = response;
 /// # Ok(())
@@ -376,13 +377,13 @@ mod tests {
 
     #[test]
     fn token_rejects_empty_strings() {
-        assert_matches!(GitHubToken::try_from(""), Err(TokenError::CannotBeEmpty));
-        assert_matches!(GitHubToken::try_from("   "), Err(TokenError::CannotBeEmpty));
+        assert_matches!("".parse::<GitHubToken>(), Err(TokenError::CannotBeEmpty));
+        assert_matches!("   ".parse::<GitHubToken>(), Err(TokenError::CannotBeEmpty));
     }
 
     #[test]
     fn debug_redacts_token_secret() {
-        let token = GitHubToken::try_from("supersecret").unwrap();
+        let token = "supersecret".parse::<GitHubToken>().unwrap();
         let debug = format!("{token:?}");
         assert!(
             !debug.contains("supersecret"),
@@ -489,7 +490,7 @@ mod tests {
             headers
         });
 
-        let token = GitHubToken::try_from("supersecret").unwrap();
+        let token = "supersecret".parse::<GitHubToken>().unwrap();
         let response = get_raw_with_retry(&url, &token).await.unwrap();
 
         assert_eq!(response.body, "- version: 3.4.1\n");

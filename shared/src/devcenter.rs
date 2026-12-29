@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use reqwest::{RequestBuilder, Response, StatusCode, Url};
 use std::fmt::{self, Display};
+use std::str::FromStr;
 use std::time::Duration;
 
 /// Production Dev Center base URL
@@ -30,7 +31,7 @@ pub struct HerokuDevcenterTokenArg {
         long = "devcenter-token",
         env = "HEROKU_DEVCENTER_API_TOKEN",
         hide_env_values = true,
-        value_parser = |s: &str| DevCenterToken::try_from(s)
+        value_parser = |s: &str| s.parse::<DevCenterToken>()
     )]
     pub token: DevCenterToken,
 }
@@ -58,10 +59,10 @@ impl DevCenterToken {
     }
 }
 
-impl TryFrom<&str> for DevCenterToken {
-    type Error = TokenError;
+impl FromStr for DevCenterToken {
+    type Err = TokenError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let token = value.trim();
         if token.is_empty() {
             Err(TokenError::CannotBeEmpty)
@@ -803,7 +804,7 @@ mod test {
     }
 
     fn token() -> DevCenterToken {
-        DevCenterToken::try_from("secret-token").unwrap()
+        "secret-token".parse::<DevCenterToken>().unwrap()
     }
 
     fn draft(title: &str, content: &str) -> NewChangelogItem {
@@ -848,18 +849,18 @@ mod test {
     #[test]
     fn token_rejects_empty_strings() {
         assert!(matches!(
-            DevCenterToken::try_from(""),
+            "".parse::<DevCenterToken>(),
             Err(TokenError::CannotBeEmpty)
         ));
         assert!(matches!(
-            DevCenterToken::try_from("   "),
+            "   ".parse::<DevCenterToken>(),
             Err(TokenError::CannotBeEmpty)
         ));
     }
 
     #[test]
     fn debug_redacts_token_secret() {
-        let token = DevCenterToken::try_from("supersecret").unwrap();
+        let token = "supersecret".parse::<DevCenterToken>().unwrap();
         let debug = format!("{token:?}");
         assert!(
             !debug.contains("supersecret"),
