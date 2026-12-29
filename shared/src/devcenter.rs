@@ -30,8 +30,7 @@ pub struct HerokuDevcenterTokenArg {
         value_name = "TOKEN",
         long = "devcenter-token",
         env = "HEROKU_DEVCENTER_API_TOKEN",
-        hide_env_values = true,
-        value_parser = |s: &str| s.parse::<DevCenterToken>()
+        hide_env_values = true
     )]
     pub token: DevCenterToken,
 }

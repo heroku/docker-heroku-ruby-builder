@@ -43,9 +43,20 @@ use winnow::{
 pub struct GitHubToken(String);
 
 #[derive(Debug, PartialEq, thiserror::Error)]
+#[error(
+    "{}. Suggestion: generate one locally with: `GITHUB_TOKEN=$(gh auth token) <command>`",
+    self.reason()
+)]
 pub enum TokenError {
-    #[error("github token cannot be empty")]
     CannotBeEmpty,
+}
+
+impl TokenError {
+    fn reason(&self) -> &'static str {
+        match self {
+            TokenError::CannotBeEmpty => "github token cannot be empty",
+        }
+    }
 }
 
 impl GitHubToken {
@@ -69,16 +80,9 @@ pub struct GitHubTokenArg {
         value_name = "TOKEN",
         long = "gh-token",
         env = "GITHUB_TOKEN",
-        hide_env_values = true,
-        value_parser = parse_cli_token
+        hide_env_values = true
     )]
     pub token: GitHubToken,
-}
-
-fn parse_cli_token(value: &str) -> std::result::Result<GitHubToken, String> {
-    value.parse::<GitHubToken>().map_err(|error| {
-        format!("{error}. Suggestion: generate one locally with: `GITHUB_TOKEN=$(gh auth token) <command>`")
-    })
 }
 
 impl FromStr for GitHubToken {
