@@ -217,6 +217,7 @@ mod tests {
     use httpmock::Method::HEAD;
     use httpmock::prelude::*;
     use shared::ALL_ARCHITECTURES;
+    use std::str::FromStr;
 
     #[test]
     fn test_retain_releases_gte() {
@@ -325,8 +326,8 @@ mod tests {
                 &output.display().to_string(),
             ]),
             &Hosts {
-                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
-                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::from_str(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::from_str(server.base_url().as_str()).unwrap(),
             },
         ));
         let errors: Vec<String> = result

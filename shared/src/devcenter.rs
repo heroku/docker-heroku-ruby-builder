@@ -22,10 +22,10 @@ const MAX_PER_PAGE: u32 = 120;
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DevCenterHost(Url);
 
-impl TryFrom<&str> for DevCenterHost {
-    type Error = UrlParseError;
+impl FromStr for DevCenterHost {
+    type Err = UrlParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(parse_url(value)?))
     }
 }

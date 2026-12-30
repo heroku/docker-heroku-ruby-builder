@@ -150,6 +150,7 @@ mod test {
     use clap::CommandFactory;
     use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
+    use std::str::FromStr;
 
     fn parts(version: &str) -> ChangelogParts {
         ruby_changelog_parts(&RubyDownloadVersion::new(version).unwrap())
@@ -371,7 +372,7 @@ mod test {
         ])
         .unwrap();
         let hosts = Hosts {
-            devcenter: DevCenterHost::try_from(server.base_url().as_str()).unwrap(),
+            devcenter: DevCenterHost::from_str(server.base_url().as_str()).unwrap(),
         };
         let mut stdout = Vec::new();
 

@@ -136,6 +136,7 @@ pub async fn fetch_releases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[tokio::test]
     async fn paginate_strips_leading_v_from_tag() {
@@ -174,7 +175,7 @@ mod tests {
 
     #[test]
     fn releases_url_keeps_the_path_and_query_on_the_given_host() {
-        let host = GitHubHost::try_from("http://127.0.0.1:1234").unwrap();
+        let host = GitHubHost::from_str("http://127.0.0.1:1234").unwrap();
         assert_eq!(
             releases_url(&host).as_str(),
             "http://127.0.0.1:1234/repos/jruby/jruby/releases?per_page=100"

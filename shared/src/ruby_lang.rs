@@ -4,6 +4,7 @@ use crate::{Error, MajorMinor, RubyDownloadVersion, UrlParseError, parse_url, wi
 use reqwest::Url;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Display};
+use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
 use yaml_rust2::{ScanError, Yaml, YamlLoader};
@@ -140,10 +141,10 @@ const HEADER: [&str; 2] = ["name", "url"];
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RubyLangHost(Url);
 
-impl TryFrom<&str> for RubyLangHost {
-    type Error = UrlParseError;
+impl FromStr for RubyLangHost {
+    type Err = UrlParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(parse_url(value)?))
     }
 }

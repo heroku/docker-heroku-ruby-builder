@@ -204,6 +204,7 @@ fn parse_version(input: &mut &str) -> winnow::Result<JRubyVersion> {
 mod tests {
     use super::*;
     use indoc::indoc;
+    use std::str::FromStr;
 
     #[test]
     fn test_download_url() {
@@ -256,7 +257,7 @@ mod tests {
             .map(|string| crate::parse_url(string).unwrap())
         );
         assert_eq!(
-            keys.urls(&S3Host::try_from("http://127.0.0.1:1234").unwrap()),
+            keys.urls(&S3Host::from_str("http://127.0.0.1:1234").unwrap()),
             &[
                 "http://127.0.0.1:1234/jruby/jruby-9.4.7.0.tgz",
                 "http://127.0.0.1:1234/heroku-26/ruby-4.0.10-jruby-9.4.7.0.tgz",
@@ -270,7 +271,7 @@ mod tests {
             "https://heroku-buildpack-ruby.s3.dualstack.us-east-1.amazonaws.com/jruby/jruby-9.4.7.0.tgz"
         );
         assert_eq!(
-            keys.primary_url(&S3Host::try_from("http://127.0.0.1:1234").unwrap())
+            keys.primary_url(&S3Host::from_str("http://127.0.0.1:1234").unwrap())
                 .as_str(),
             "http://127.0.0.1:1234/jruby/jruby-9.4.7.0.tgz"
         );

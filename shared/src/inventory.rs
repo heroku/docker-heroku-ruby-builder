@@ -898,7 +898,7 @@ mod test {
 
     #[test]
     fn accepts_url_under_the_given_bucket() {
-        let s3_host = S3Host::try_from("http://127.0.0.1:1234").unwrap();
+        let s3_host = S3Host::from_str("http://127.0.0.1:1234").unwrap();
         let mut local = artifact("3.4.0", "heroku-24", Arch::Amd64);
         local.url = "http://127.0.0.1:1234/heroku-24/amd64/ruby-3.4.0.tgz".to_owned();
 

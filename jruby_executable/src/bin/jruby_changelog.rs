@@ -166,6 +166,7 @@ mod test {
     use clap::CommandFactory;
     use httpmock::prelude::*;
     use pretty_assertions::assert_eq;
+    use std::str::FromStr;
 
     fn parts(version: &str) -> ChangelogParts {
         jruby_changelog_parts(
@@ -393,8 +394,8 @@ mod test {
         ])
         .unwrap();
         let hosts = Hosts {
-            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
-            devcenter: DevCenterHost::try_from(devcenter.base_url().as_str()).unwrap(),
+            github: GitHubHost::from_str(github.base_url().as_str()).unwrap(),
+            devcenter: DevCenterHost::from_str(devcenter.base_url().as_str()).unwrap(),
         };
         let mut stdout = Vec::new();
 
@@ -433,7 +434,7 @@ mod test {
         ])
         .unwrap();
         let hosts = Hosts {
-            github: GitHubHost::try_from(github.base_url().as_str()).unwrap(),
+            github: GitHubHost::from_str(github.base_url().as_str()).unwrap(),
             ..Hosts::default()
         };
         let mut stdout = Vec::new();

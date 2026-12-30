@@ -68,6 +68,7 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
     use httpmock::prelude::*;
+    use std::str::FromStr;
 
     #[test]
     fn get_help() {
@@ -116,7 +117,7 @@ mod tests {
                 &new_path.display().to_string(),
             ]),
             &Hosts {
-                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::from_str(server.base_url().as_str()).unwrap(),
             },
         ));
         result

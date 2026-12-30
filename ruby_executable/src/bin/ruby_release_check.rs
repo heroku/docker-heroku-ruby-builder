@@ -161,6 +161,7 @@ mod tests {
     use httpmock::Method::HEAD;
     use httpmock::prelude::*;
     use shared::build_matrix;
+    use std::str::FromStr;
 
     #[test]
     fn test_version_gte() {
@@ -270,9 +271,9 @@ mod tests {
                 &output.display().to_string(),
             ]),
             &Hosts {
-                ruby_index: RubyLangHost::try_from(server.url("/pub/ruby/index.txt").as_str())
+                ruby_index: RubyLangHost::from_str(server.url("/pub/ruby/index.txt").as_str())
                     .unwrap(),
-                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::from_str(server.base_url().as_str()).unwrap(),
             },
         ));
         let errors: Vec<_> = result

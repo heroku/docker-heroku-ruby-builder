@@ -129,6 +129,7 @@ fn build_properties_url(jruby_version: &JRubyVersion, host: &GitHubHost) -> Url 
 mod test {
     use indoc::formatdoc;
     use shared::parse_url;
+    use std::str::FromStr;
 
     use super::*;
 
@@ -197,7 +198,7 @@ mod test {
     #[test]
     fn build_properties_url_uses_the_given_host() {
         let version = JRubyVersion::parse("9.4.7.0").unwrap();
-        let host = GitHubHost::try_from("http://127.0.0.1:1234").unwrap();
+        let host = GitHubHost::from_str("http://127.0.0.1:1234").unwrap();
 
         assert_eq!(
             build_properties_url(&version, &host).as_str(),

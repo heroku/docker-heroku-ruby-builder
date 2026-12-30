@@ -16,10 +16,10 @@ use winnow::{
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct GitHubHost(Url);
 
-impl TryFrom<&str> for GitHubHost {
-    type Error = UrlParseError;
+impl FromStr for GitHubHost {
+    type Err = UrlParseError;
 
-    fn try_from(value: &str) -> std::result::Result<Self, Self::Error> {
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
         Ok(Self(parse_url(value)?))
     }
 }

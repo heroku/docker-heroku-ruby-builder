@@ -3,6 +3,7 @@ use reqwest::header::HeaderMap;
 use reqwest::{StatusCode, Url};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -14,10 +15,10 @@ pub static S3_BASE: LazyLock<Url> = LazyLock::new(|| {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct S3Host(Url);
 
-impl TryFrom<&str> for S3Host {
-    type Error = UrlParseError;
+impl FromStr for S3Host {
+    type Err = UrlParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let host = parse_url(value)?;
         Ok(Self(host))
     }

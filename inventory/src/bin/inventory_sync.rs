@@ -501,6 +501,7 @@ mod tests {
     use clap::CommandFactory;
     use httpmock::Method::HEAD;
     use httpmock::prelude::*;
+    use std::str::FromStr;
 
     fn ruby(s: &str) -> RubyDownloadVersion {
         RubyDownloadVersion::new(s).unwrap()
@@ -627,9 +628,9 @@ mod tests {
             &ruby("3.4.0"),
             RebuildChecksums(false),
             &Hosts {
-                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
-                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
-                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+                ruby_index: RubyLangHost::from_str(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::from_str(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::from_str(server.base_url().as_str()).unwrap(),
             },
         ));
         let errors: Vec<String> = result
@@ -780,9 +781,9 @@ mod tests {
             &"test-token".parse::<GitHubToken>().unwrap(),
             RebuildChecksums(false),
             &Hosts {
-                ruby_index: RubyLangHost::try_from(server.base_url().as_str()).unwrap(),
-                s3_host: S3Host::try_from(server.base_url().as_str()).unwrap(),
-                github: GitHubHost::try_from(server.base_url().as_str()).unwrap(),
+                ruby_index: RubyLangHost::from_str(server.base_url().as_str()).unwrap(),
+                s3_host: S3Host::from_str(server.base_url().as_str()).unwrap(),
+                github: GitHubHost::from_str(server.base_url().as_str()).unwrap(),
             },
         ));
         let errors: Vec<String> = result
