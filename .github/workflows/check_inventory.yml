@@ -22,8 +22,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 2
-      - name: Update Rust toolchain
-        run: rustup update
+      - name: Install Rust toolchain
+        run: rustup toolchain install
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Read the old inventory
