@@ -55,6 +55,7 @@ where
 }
 
 mod base_image;
+pub mod build_backoff;
 pub mod devcenter;
 mod download_ruby_version;
 pub mod github;

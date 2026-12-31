@@ -1,6 +1,8 @@
 use bullet_stream::global::print;
 use clap::Parser;
 use fs_err as fs;
+use shared::build_backoff::{self, BUILD_RUBY_RUNS_URL};
+use shared::github::GitHubTokenArg;
 use shared::maybe_err::ResultVec;
 use shared::ruby_lang::{INDEX_URL, fetch_index, known_versions};
 use shared::s3::s3_presence;
@@ -11,6 +13,9 @@ use tokio::task::JoinSet;
 #[derive(Parser, Debug)]
 #[command(about = "Check for Ruby releases missing from Heroku S3")]
 struct Args {
+    #[command(flatten)]
+    github: GitHubTokenArg,
+
     /// Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be checked.
     #[arg(long = "minimum-version", default_value_t = shared::MIN_RUBY_VERSION.clone())]
     minimum_version: RubyDownloadVersion,
@@ -104,6 +109,28 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
         }
     }
 
+    if !versions_to_build.is_empty() {
+        print::bullet("Checking recent builds for failures");
+        match build_backoff::fetch_runs(&BUILD_RUBY_RUNS_URL, &args.github.token).await {
+            Ok(runs) => {
+                let (ready, delayed) = build_backoff::partition(
+                    versions_to_build,
+                    build_title,
+                    &runs,
+                    chrono::Utc::now(),
+                );
+                for (version, delay) in &delayed {
+                    print::sub_bullet(format!("{version}: {delay}"));
+                }
+                versions_to_build = ready;
+            }
+            Err(e) => {
+                print::warning(format!("Cannot delay recently failed builds: {e}"));
+                errors.push(e.into());
+            }
+        }
+    }
+
     if let Err(error) = serde_json::to_string_pretty(&versions_to_build)
         .map_err(|e| e.into())
         .and_then(|json| fs::write(&args.output, &json).map_err(|e| Box::new(e) as Box<dyn Error>))
@@ -120,6 +147,11 @@ async fn call(args: Args) -> ResultVec<(), Box<dyn Error>> {
         }
     }
     errors.into_iter().map(Result::Err).collect()
+}
+
+/// The `run-name` of `build_ruby.yml` for `base_image: all`, without a dry run.
+fn build_title(version: &RubyDownloadVersion) -> String {
+    format!("Build and upload Ruby {version}")
 }
 
 #[tokio::main]
@@ -201,13 +233,30 @@ mod tests {
     }
 
     #[test]
+    fn build_title_matches_workflow_run_name() {
+        let workflow = include_str!("../../../.github/workflows/build_ruby.yml");
+        let run_name = workflow
+            .lines()
+            .find_map(|line| line.strip_prefix("run-name: \""))
+            .unwrap();
+        let (prefix, _) = run_name.split_once("${{ inputs.ruby_version }}").unwrap();
+
+        assert_eq!(
+            build_title(&RubyDownloadVersion::new("3.4.1").unwrap()),
+            format!("{prefix}3.4.1")
+        );
+    }
+
+    #[test]
     fn get_help() {
         insta::assert_snapshot!(shared::help(Args::command(), &[]), @r"
         Check for Ruby releases missing from Heroku S3
 
-        Usage: ruby_release_check [OPTIONS] --output <OUTPUT>
+        Usage: ruby_release_check [OPTIONS] --gh-token <TOKEN> --output <OUTPUT>
 
         Options:
+              --gh-token <TOKEN>
+                  GitHub API token. e.g. `GITHUB_TOKEN=$(gh auth token) <command>` [env: GITHUB_TOKEN]
               --minimum-version <MINIMUM_VERSION>
                   Minimum Ruby version to check (e.g. 3.2.0). All releases >= this version will be checked [default: 3.2.1]
               --output <OUTPUT>
