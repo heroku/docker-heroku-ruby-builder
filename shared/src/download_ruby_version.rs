@@ -1,4 +1,4 @@
-use crate::s3::s3_url;
+use crate::s3::{S3Host, s3_url};
 use crate::{BuildTarget, Error, MajorMinor, output_ruby_tar_path, ruby_lang};
 use gem_version::GemVersion;
 use reqwest::Url;
@@ -217,13 +217,11 @@ impl RubyDownloadVersion {
         url
     }
 
-    pub fn tar_url(&self, target: &BuildTarget) -> Url {
-        s3_url(&output_ruby_tar_path(
-            Path::new(""),
-            self,
-            &target.base_image,
-            Some(&target.arch),
-        ))
+    pub fn tar_url(&self, target: &BuildTarget, host: &S3Host) -> Url {
+        s3_url(
+            &output_ruby_tar_path(Path::new(""), self, &target.base_image, Some(&target.arch)),
+            Some(host.host_url()),
+        )
     }
 }
 

@@ -13,6 +13,33 @@ use winnow::{
     token::{take_until, take_while},
 };
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct GitHubHost(Url);
+
+impl FromStr for GitHubHost {
+    type Err = UrlParseError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(Self(parse_url(value)?))
+    }
+}
+
+impl GitHubHost {
+    pub fn new(host: Url) -> Self {
+        Self(host)
+    }
+
+    pub fn host_url(&self) -> &Url {
+        &self.0
+    }
+}
+
+impl Default for GitHubHost {
+    fn default() -> Self {
+        Self(parse_url("https://api.github.com").expect("internal literal should be a valid URL"))
+    }
+}
+
 /// A GitHub API token used to authenticate requests.
 ///
 /// Wrapping the raw secret in a dedicated type keeps it from being confused with

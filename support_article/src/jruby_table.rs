@@ -3,7 +3,7 @@
 use crate::{CheckError, join_all};
 use jruby_executable::jruby_build_properties;
 use minijinja::{Value, context};
-use shared::github::GitHubToken;
+use shared::github::{GitHubHost, GitHubToken};
 use shared::{BaseImage, MajorMinor, RubyDownloadVersion};
 use shared::{BuildTarget, JRubyVersion};
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,7 +74,7 @@ pub async fn builds(
     for (version, base_images) in versions {
         let gh_token = gh_token.clone();
         set.spawn(async move {
-            let ruby_compat = jruby_build_properties(&version, &gh_token)
+            let ruby_compat = jruby_build_properties(&version, &gh_token, &GitHubHost::default())
                 .await?
                 .ruby_stdlib_version()?;
             Ok(JRubyBuild {
